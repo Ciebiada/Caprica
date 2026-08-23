@@ -346,4 +346,5 @@ final class FolderFileStore {
 
         return coordinationError == nil ? result : .failure(.couldNotDeleteFile)
     }
+
 }

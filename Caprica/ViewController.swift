@@ -261,6 +261,14 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
 }
 
 extension ViewController: UICollectionViewDelegate {
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        collectionView.deselectItem(at: indexPath, animated: true)
+        guard let file = dataSource.itemIdentifier(for: indexPath) else { return }
+
+        let viewController = FileViewController(file: file)
+        navigationController?.pushViewController(viewController, animated: true)
+    }
+
     func collectionView(
         _ collectionView: UICollectionView,
         contextMenuConfigurationForItemAt indexPath: IndexPath,
