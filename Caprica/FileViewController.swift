@@ -7,6 +7,25 @@ import UIKit
 
 @MainActor
 final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumentDelegate {
+    /// The edits that undo one applied edit, newest first. A reference type so it can
+    /// serve as the undo manager's target.
+    private final class EditUndoTransaction {
+        let edits: [OrgEditing.Edit]
+
+        init(edits: [OrgEditing.Edit]) {
+            self.edits = edits
+        }
+    }
+
+    private struct PendingShortcut {
+        let insertedRange: NSRange
+        let transaction: EditUndoTransaction
+
+        var expectedSelection: NSRange {
+            NSRange(location: NSMaxRange(insertedRange), length: 0)
+        }
+    }
+
     private enum State {
         case loading
         case loaded
@@ -16,6 +35,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private let file: FolderFileStore.FileItem
     private var document: OrgDocument?
     private var state: State = .loading
+    private var pendingShortcut: PendingShortcut?
 
     private let textView: UITextView = {
         let textView = UITextView(usingTextLayoutManager: true)
@@ -132,11 +152,50 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     func textViewDidChange(_ textView: UITextView) {
-        document?.text = textView.text
-        document?.updateChangeCount(.done)
-        if textView.markedTextRange == nil {
-            refreshStyles()
+        recordTextChange()
+    }
+
+    func textView(
+        _ textView: UITextView,
+        shouldChangeTextIn range: NSRange,
+        replacementText text: String
+    ) -> Bool {
+        guard textView.markedTextRange == nil else { return true }
+
+        let pendingShortcut = self.pendingShortcut
+        self.pendingShortcut = nil
+
+        guard OrgEditing.handlesReplacement(text) else { return true }
+
+        if let edit = OrgEditing.edit(
+            in: textView.text,
+            selectedRange: range,
+            replacementText: text
+        ) {
+            if text == " ", let pendingShortcut, pendingShortcut.expectedSelection == range {
+                // Fold the shortcut character's own undo into this edit's, so one undo
+                // takes the reader back to the literal text they typed.
+                textView.undoManager?.removeAllActions(withTarget: pendingShortcut.transaction)
+                apply(edit, additionalUndoEdits: pendingShortcut.transaction.edits)
+            } else {
+                apply(edit)
+            }
+            return false
         }
+
+        if let edit = OrgEditing.pendingShortcutEdit(
+            in: textView.text,
+            selectedRange: range,
+            replacementText: text
+        ) {
+            self.pendingShortcut = PendingShortcut(
+                insertedRange: edit.insertedRange,
+                transaction: apply(edit)
+            )
+            return false
+        }
+
+        return true
     }
 
     func orgDocument(_ document: OrgDocument, didReload text: String) {
@@ -173,4 +232,52 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
         textView.typingAttributes = baseAttributes
     }
+
+    private func recordTextChange() {
+        document?.text = textView.text
+        document?.updateChangeCount(.done)
+        if textView.markedTextRange == nil {
+            refreshStyles()
+        }
+    }
+
+    @discardableResult
+    private func apply(
+        _ edit: OrgEditing.Edit,
+        additionalUndoEdits: [OrgEditing.Edit] = []
+    ) -> EditUndoTransaction {
+        let transaction = EditUndoTransaction(
+            edits: [inverse(for: edit)] + additionalUndoEdits
+        )
+
+        textView.undoManager?.registerUndo(withTarget: transaction) { [weak self, transaction] _ in
+            guard let self else { return }
+            if pendingShortcut?.transaction === transaction {
+                pendingShortcut = nil
+            }
+            for undoEdit in transaction.edits {
+                apply(undoEdit)
+            }
+        }
+        textView.undoManager?.setActionName("Typing")
+
+        textView.textStorage.replaceCharacters(in: edit.range, with: edit.replacement)
+        textView.selectedRange = edit.selectedRange
+        recordTextChange()
+        return transaction
+    }
+
+    private func inverse(for edit: OrgEditing.Edit) -> OrgEditing.Edit {
+        OrgEditing.Edit(
+            range: edit.insertedRange,
+            replacement: textView.textStorage.mutableString.substring(with: edit.range),
+            selectedRange: textView.selectedRange
+        )
+    }
 }
+
+#if DEBUG
+extension FileViewController {
+    var textViewForTesting: UITextView { textView }
+}
+#endif

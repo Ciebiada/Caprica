@@ -1,0 +1,378 @@
+//
+//  OrgEditing.swift
+//  Caprica
+//
+
+import Foundation
+
+enum OrgEditing {
+    struct Edit: Equatable {
+        let range: NSRange
+        let replacement: String
+        let selectedRange: NSRange
+
+        /// The range the replacement occupies once this edit has been applied.
+        var insertedRange: NSRange {
+            NSRange(location: range.location, length: replacement.utf16.count)
+        }
+    }
+
+    private static let shortcutMarkers: Set<String> = ["-", "+", "x", "X"]
+    private static let bulletCharacters: Set<Character> = ["-", "+"]
+    private static let checkboxStates: Set<Character> = [" ", "x", "X", "-"]
+
+    /// Whether a replacement can produce a mechanical edit at all, so callers can
+    /// skip materializing the document for ordinary typing.
+    static func handlesReplacement(_ text: String) -> Bool {
+        text == "\n" || text == " " || shortcutMarkers.contains(text)
+    }
+
+    static func edit(
+        in text: String,
+        selectedRange: NSRange,
+        replacementText: String
+    ) -> Edit? {
+        switch replacementText {
+        case "\n": newlineEdit(in: text, selectedRange: selectedRange)
+        case " ": spaceEdit(in: text, selectedRange: selectedRange)
+        default: nil
+        }
+    }
+
+    static func pendingShortcutEdit(
+        in text: String,
+        selectedRange: NSRange,
+        replacementText: String
+    ) -> Edit? {
+        guard selectedRange.length == 0,
+              shortcutMarkers.contains(replacementText),
+              let line = LineContext(in: text, selectedRange: selectedRange) else {
+            return nil
+        }
+
+        let startsCheckboxShortcut = line.contentBeforeCursor.isEmpty
+            && isCheckboxTrigger(replacementText)
+        let existingPrefix = prefix(in: line.textBeforeCursor)
+        let followsEmptyListMarker = existingPrefix?.isList == true
+            && line.textBeforeCursor == existingPrefix?.matchedText
+
+        guard startsCheckboxShortcut || followsEmptyListMarker else { return nil }
+
+        return Edit(
+            range: selectedRange,
+            replacement: replacementText,
+            selectedRange: NSRange(location: selectedRange.location + 1, length: 0)
+        )
+    }
+
+    private static func newlineEdit(in text: String, selectedRange: NSRange) -> Edit? {
+        guard selectedRange.length == 0,
+              let line = LineContext(in: text, selectedRange: selectedRange),
+              let prefix = prefix(in: line.text) else {
+            return nil
+        }
+        guard selectedRange.location >= line.range.location + prefix.matchedText.utf16.count else {
+            return nil
+        }
+
+        if line.text == prefix.matchedText, selectedRange.location == line.contentEnd {
+            if prefix.isList,
+               let previousIndentation = previousNestingIndentation(
+                   in: text,
+                   before: line.range.location,
+                   currentIndentation: prefix.indentation
+               ) {
+                let movedPrefix = previousIndentation + prefix.marker
+                return Edit(
+                    range: line.range,
+                    replacement: movedPrefix,
+                    selectedRange: NSRange(
+                        location: line.range.location + movedPrefix.utf16.count,
+                        length: 0
+                    )
+                )
+            }
+
+            let indentationLength = prefix.indentation.utf16.count
+            return Edit(
+                range: NSRange(
+                    location: line.range.location + indentationLength,
+                    length: line.range.length - indentationLength
+                ),
+                replacement: "",
+                selectedRange: NSRange(
+                    location: line.range.location + indentationLength,
+                    length: 0
+                )
+            )
+        }
+
+        return Edit(
+            range: selectedRange,
+            replacement: "\n" + prefix.continuationText,
+            selectedRange: NSRange(
+                location: selectedRange.location + prefix.continuationText.utf16.count + 1,
+                length: 0
+            )
+        )
+    }
+
+    private static func spaceEdit(in text: String, selectedRange: NSRange) -> Edit? {
+        guard selectedRange.length == 0,
+              let line = LineContext(in: text, selectedRange: selectedRange) else {
+            return nil
+        }
+
+        if isCheckboxTrigger(line.contentBeforeCursor) {
+            let checkbox = checkboxMarker(bullet: "-")
+            return Edit(
+                range: NSRange(location: selectedRange.location - 1, length: 1),
+                replacement: checkbox,
+                selectedRange: NSRange(
+                    location: selectedRange.location - 1 + checkbox.utf16.count,
+                    length: 0
+                )
+            )
+        }
+
+        let typedMarker = String(line.textBeforeCursor.suffix(1))
+        guard shortcutMarkers.contains(typedMarker) else { return nil }
+
+        let textBeforeTypedMarker = String(line.textBeforeCursor.dropLast())
+        guard let prefix = prefix(in: textBeforeTypedMarker),
+              prefix.isList,
+              textBeforeTypedMarker == prefix.matchedText else {
+            return nil
+        }
+
+        let replacement: String
+        if prefix.matches(shortcut: typedMarker) {
+            replacement = prefix.indentation + "  " + prefix.marker
+        } else {
+            let marker = isCheckboxTrigger(typedMarker)
+                ? checkboxMarker(bullet: "-")
+                : typedMarker + " "
+            replacement = prefix.indentation + marker
+        }
+
+        return Edit(
+            range: NSRange(
+                location: line.range.location,
+                length: line.textBeforeCursor.utf16.count
+            ),
+            replacement: replacement,
+            selectedRange: NSRange(
+                location: line.range.location + replacement.utf16.count,
+                length: 0
+            )
+        )
+    }
+
+    private struct LineContext {
+        let range: NSRange
+        let text: String
+        let textBeforeCursor: String
+
+        var contentEnd: Int { NSMaxRange(range) }
+
+        /// The text before the cursor with any leading indentation removed.
+        var contentBeforeCursor: String {
+            String(textBeforeCursor.drop { OrgEditing.isHorizontalWhitespace($0) })
+        }
+
+        init?(in string: String, selectedRange: NSRange) {
+            let string = string as NSString
+            guard selectedRange.location <= string.length else { return nil }
+
+            let lineRange = OrgEditing.lineRange(in: string, containing: selectedRange.location)
+            guard selectedRange.location >= lineRange.location,
+                  selectedRange.location <= NSMaxRange(lineRange) else {
+                return nil
+            }
+
+            range = lineRange
+            text = string.substring(with: lineRange)
+            textBeforeCursor = string.substring(with: NSRange(
+                location: lineRange.location,
+                length: selectedRange.location - lineRange.location
+            ))
+        }
+    }
+
+    private struct Prefix {
+        enum Kind {
+            case heading
+            case bullet(String)
+            case checkbox(String)
+        }
+
+        let indentation: String
+        let marker: String
+        let kind: Kind
+
+        var matchedText: String { indentation + marker }
+        var isList: Bool {
+            switch kind {
+            case .heading: false
+            case .bullet, .checkbox: true
+            }
+        }
+        var continuationText: String {
+            switch kind {
+            case let .checkbox(bullet): indentation + OrgEditing.checkboxMarker(bullet: bullet)
+            case .heading, .bullet: matchedText
+            }
+        }
+
+        func matches(shortcut: String) -> Bool {
+            switch kind {
+            case .heading: false
+            case let .bullet(bullet): shortcut == bullet
+            case .checkbox: OrgEditing.isCheckboxTrigger(shortcut)
+            }
+        }
+    }
+
+    private static func prefix(in line: String) -> Prefix? {
+        let indentation = leadingIndentation(in: line)
+        let content = String(line.dropFirst(indentation.count))
+
+        if let checkbox = checkboxPrefix(in: content) {
+            return Prefix(
+                indentation: indentation,
+                marker: checkbox.marker,
+                kind: .checkbox(checkbox.bullet)
+            )
+        }
+
+        if indentation.isEmpty, let marker = headingPrefix(in: content) {
+            return Prefix(indentation: indentation, marker: marker, kind: .heading)
+        }
+
+        if let marker = bulletPrefix(in: content) {
+            return Prefix(
+                indentation: indentation,
+                marker: marker,
+                kind: .bullet(String(marker.prefix(1)))
+            )
+        }
+        return nil
+    }
+
+    private static func checkboxPrefix(in content: String) -> (bullet: String, marker: String)? {
+        guard let first = content.first, let bulletMarker = bulletPrefix(in: content) else {
+            return nil
+        }
+
+        let checkboxStart = content.index(content.startIndex, offsetBy: bulletMarker.count)
+        guard checkboxStart < content.endIndex, content[checkboxStart] == "[" else { return nil }
+        let stateIndex = content.index(after: checkboxStart)
+        guard stateIndex < content.endIndex,
+              checkboxStates.contains(content[stateIndex]) else {
+            return nil
+        }
+        let closingBracket = content.index(after: stateIndex)
+        guard closingBracket < content.endIndex, content[closingBracket] == "]" else {
+            return nil
+        }
+
+        let markerEnd = content.index(after: closingBracket)
+        let end: String.Index
+        if markerEnd == content.endIndex {
+            end = markerEnd
+        } else {
+            guard let whitespaceEnd = consumeHorizontalWhitespace(in: content, from: markerEnd) else {
+                return nil
+            }
+            end = whitespaceEnd
+        }
+
+        return (
+            bullet: String(first),
+            marker: String(content[..<end])
+        )
+    }
+
+    private static func headingPrefix(in content: String) -> String? {
+        guard content.first == "*" else { return nil }
+
+        var index = content.startIndex
+        while index < content.endIndex, content[index] == "*" {
+            index = content.index(after: index)
+        }
+        guard let end = consumeHorizontalWhitespace(in: content, from: index) else {
+            return nil
+        }
+        return String(content[..<end])
+    }
+
+    private static func bulletPrefix(in content: String) -> String? {
+        guard let first = content.first, bulletCharacters.contains(first) else { return nil }
+        let index = content.index(after: content.startIndex)
+        guard let end = consumeHorizontalWhitespace(in: content, from: index) else {
+            return nil
+        }
+        return String(content[..<end])
+    }
+
+    private static func isHorizontalWhitespace(_ character: Character) -> Bool {
+        character == " " || character == "\t"
+    }
+
+    private static func isCheckboxTrigger(_ text: String) -> Bool {
+        text.lowercased() == "x"
+    }
+
+    private static func checkboxMarker(bullet: String) -> String {
+        bullet + " [ ] "
+    }
+
+    private static func consumeHorizontalWhitespace(
+        in string: String,
+        from start: String.Index
+    ) -> String.Index? {
+        var index = start
+        while index < string.endIndex, isHorizontalWhitespace(string[index]) {
+            index = string.index(after: index)
+        }
+        return index == start ? nil : index
+    }
+
+    private static func leadingIndentation(in line: String) -> String {
+        String(line.prefix { isHorizontalWhitespace($0) })
+    }
+
+    private static func lineRange(in string: NSString, containing location: Int) -> NSRange {
+        var start = 0
+        var contentsEnd = 0
+        string.getLineStart(
+            &start,
+            end: nil,
+            contentsEnd: &contentsEnd,
+            for: NSRange(location: location, length: 0)
+        )
+        return NSRange(location: start, length: contentsEnd - start)
+    }
+
+    private static func previousNestingIndentation(
+        in text: String,
+        before lineStart: Int,
+        currentIndentation: String
+    ) -> String? {
+        guard !currentIndentation.isEmpty, lineStart > 0 else { return nil }
+
+        let string = text as NSString
+        var cursor = lineStart
+        while cursor > 0 {
+            let lineRange = lineRange(in: string, containing: cursor - 1)
+            let line = string.substring(with: lineRange)
+            guard let prefix = prefix(in: line), prefix.isList else { return nil }
+            if prefix.indentation.count < currentIndentation.count,
+               currentIndentation.hasPrefix(prefix.indentation) {
+                return prefix.indentation
+            }
+            cursor = lineRange.location
+        }
+        return nil
+    }
+}

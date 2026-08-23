@@ -13,7 +13,8 @@ enum OrgHighlighter {
     }
 
     static func styles(in text: String) -> [Style] {
-        let fullRange = NSRange(text.startIndex..., in: text)
+        let nsText = text as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
         var styles: [Style] = []
 
         headingExpression.enumerateMatches(in: text, range: fullRange) { match, _, _ in
@@ -35,7 +36,7 @@ enum OrgHighlighter {
         taskExpression.enumerateMatches(in: text, range: fullRange) { match, _, _ in
             guard let match else { return }
             let keywordRange = match.range(at: 1)
-            let keyword = (text as NSString).substring(with: keywordRange)
+            let keyword = nsText.substring(with: keywordRange)
             styles.append(Style(
                 range: keywordRange,
                 attributes: [
@@ -48,7 +49,7 @@ enum OrgHighlighter {
     }
 
     private static let headingExpression = try! NSRegularExpression(
-        pattern: #"(?m)^(\*+)[\t ]+.+$"#
+        pattern: #"(?m)^(\*+)[\t ]+.*$"#
     )
 
     private static let taskExpression = try! NSRegularExpression(
