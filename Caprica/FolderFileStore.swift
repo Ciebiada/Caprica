@@ -60,10 +60,13 @@ nonisolated private final class DirectoryChangePresenter: NSObject, NSFilePresen
 
 @MainActor
 final class FolderFileStore {
+    nonisolated static let fileExtension = "org"
+
     nonisolated struct FileItem: Hashable, Sendable {
         let url: URL
 
         var name: String { url.lastPathComponent }
+        var baseName: String { url.deletingPathExtension().lastPathComponent }
     }
 
     enum State {
@@ -79,6 +82,7 @@ final class FolderFileStore {
         case fileAlreadyExists
         case couldNotCreateFile
         case couldNotDeleteFile
+        case couldNotRenameFile
 
         var errorDescription: String? {
             switch self {
@@ -87,6 +91,7 @@ final class FolderFileStore {
             case .fileAlreadyExists: "A file with this name already exists."
             case .couldNotCreateFile: "The file couldn’t be created."
             case .couldNotDeleteFile: "The file couldn’t be deleted."
+            case .couldNotRenameFile: "The file couldn’t be renamed."
             }
         }
     }
@@ -169,8 +174,9 @@ final class FolderFileStore {
 
     func validatedBaseName(from input: String) -> String? {
         var name = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.lowercased().hasSuffix(".org") {
-            name.removeLast(4)
+        let suffix = ".\(Self.fileExtension)"
+        if name.lowercased().hasSuffix(suffix) {
+            name.removeLast(suffix.count)
             name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
@@ -192,9 +198,27 @@ final class FolderFileStore {
             throw StoreError.invalidFolder
         }
 
-        let fileURL = folderURL.appending(path: "\(baseName).org", directoryHint: .notDirectory)
+        let fileURL = fileURL(forBaseName: baseName, in: folderURL)
+        let presenter = presenter
         let result = await Task.detached(priority: .userInitiated) {
-            Self.writeEmptyFile(at: fileURL)
+            Self.writeEmptyFile(at: fileURL, presenter: presenter)
+        }.value
+
+        try result.get()
+        refresh()
+    }
+
+    func renameFile(_ file: FileItem, to input: String) async throws {
+        guard let baseName = validatedBaseName(from: input) else {
+            throw StoreError.invalidName
+        }
+
+        let destinationURL = fileURL(forBaseName: baseName, in: try folderURL(containing: file))
+        guard destinationURL.standardizedFileURL != file.url.standardizedFileURL else { return }
+
+        let presenter = presenter
+        let result = await Task.detached(priority: .userInitiated) {
+            Self.moveFile(at: file.url, to: destinationURL, presenter: presenter)
         }.value
 
         try result.get()
@@ -202,17 +226,27 @@ final class FolderFileStore {
     }
 
     func deleteFile(_ file: FileItem) async throws {
-        guard let folderURL,
-              file.url.deletingLastPathComponent().standardizedFileURL == folderURL.standardizedFileURL else {
-            throw StoreError.invalidFolder
-        }
+        _ = try folderURL(containing: file)
 
+        let presenter = presenter
         let result = await Task.detached(priority: .userInitiated) {
-            Self.removeFile(at: file.url)
+            Self.removeFile(at: file.url, presenter: presenter)
         }.value
 
         try result.get()
         refresh()
+    }
+
+    private func folderURL(containing file: FileItem) throws -> URL {
+        guard let folderURL,
+              file.url.deletingLastPathComponent().standardizedFileURL == folderURL.standardizedFileURL else {
+            throw StoreError.invalidFolder
+        }
+        return folderURL
+    }
+
+    private func fileURL(forBaseName baseName: String, in folderURL: URL) -> URL {
+        folderURL.appending(path: "\(baseName).\(Self.fileExtension)", directoryHint: .notDirectory)
     }
 
     private func activateFolder(at url: URL, saveBookmark: Bool) throws {
@@ -291,7 +325,7 @@ final class FolderFileStore {
                 )
                 let files = urls
                     .filter {
-                        $0.pathExtension.caseInsensitiveCompare("org") == .orderedSame
+                        $0.pathExtension.caseInsensitiveCompare(fileExtension) == .orderedSame
                             && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
                     }
                     .map(FileItem.init)
@@ -305,11 +339,14 @@ final class FolderFileStore {
         return coordinationError == nil ? result : .failure(.invalidFolder)
     }
 
-    nonisolated private static func writeEmptyFile(at fileURL: URL) -> Result<Void, StoreError> {
+    nonisolated private static func writeEmptyFile(
+        at fileURL: URL,
+        presenter: NSFilePresenter?
+    ) -> Result<Void, StoreError> {
         var coordinationError: NSError?
         var result: Result<Void, StoreError> = .failure(.couldNotCreateFile)
 
-        NSFileCoordinator().coordinate(
+        NSFileCoordinator(filePresenter: presenter).coordinate(
             writingItemAt: fileURL,
             options: [],
             error: &coordinationError
@@ -327,11 +364,56 @@ final class FolderFileStore {
         return coordinationError == nil ? result : .failure(.couldNotCreateFile)
     }
 
-    nonisolated private static func removeFile(at fileURL: URL) -> Result<Void, StoreError> {
+    nonisolated private static func moveFile(
+        at sourceURL: URL,
+        to destinationURL: URL,
+        presenter: NSFilePresenter?
+    ) -> Result<Void, StoreError> {
+        var coordinationError: NSError?
+        var result: Result<Void, StoreError> = .failure(.couldNotRenameFile)
+        let coordinator = NSFileCoordinator(filePresenter: presenter)
+
+        coordinator.coordinate(
+            writingItemAt: sourceURL,
+            options: .forMoving,
+            writingItemAt: destinationURL,
+            options: .forReplacing,
+            error: &coordinationError
+        ) { coordinatedSource, coordinatedDestination in
+            // The names differ, so matching case-insensitively means only the case changed.
+            let changesCaseOnly = coordinatedSource.lastPathComponent
+                .caseInsensitiveCompare(coordinatedDestination.lastPathComponent) == .orderedSame
+            do {
+                do {
+                    try FileManager.default.moveItem(at: coordinatedSource, to: coordinatedDestination)
+                } catch CocoaError.fileWriteFileExists where changesCaseOnly {
+                    // A case-insensitive volume sees the destination as the file itself.
+                    let temporaryURL = coordinatedDestination
+                        .deletingLastPathComponent()
+                        .appending(path: UUID().uuidString, directoryHint: .notDirectory)
+                    try FileManager.default.moveItem(at: coordinatedSource, to: temporaryURL)
+                    try FileManager.default.moveItem(at: temporaryURL, to: coordinatedDestination)
+                }
+                coordinator.item(at: coordinatedSource, didMoveTo: coordinatedDestination)
+                result = .success(())
+            } catch CocoaError.fileWriteFileExists {
+                result = .failure(.fileAlreadyExists)
+            } catch {
+                result = .failure(.couldNotRenameFile)
+            }
+        }
+
+        return coordinationError == nil ? result : .failure(.couldNotRenameFile)
+    }
+
+    nonisolated private static func removeFile(
+        at fileURL: URL,
+        presenter: NSFilePresenter?
+    ) -> Result<Void, StoreError> {
         var coordinationError: NSError?
         var result: Result<Void, StoreError> = .failure(.couldNotDeleteFile)
 
-        NSFileCoordinator().coordinate(
+        NSFileCoordinator(filePresenter: presenter).coordinate(
             writingItemAt: fileURL,
             options: .forDeleting,
             error: &coordinationError

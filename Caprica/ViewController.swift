@@ -30,7 +30,14 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             }
             deleteAction.image = UIImage(systemName: "trash")
 
-            let swipeActions = UISwipeActionsConfiguration(actions: [deleteAction])
+            let renameAction = UIContextualAction(style: .normal, title: "Rename") {
+                [weak self] _, _, completion in
+                self?.showRenameFileAlert(for: file)
+                completion(true)
+            }
+            renameAction.image = UIImage(systemName: "pencil")
+
+            let swipeActions = UISwipeActionsConfiguration(actions: [deleteAction, renameAction])
             swipeActions.performsFirstActionWithFullSwipe = true
             return swipeActions
         }
@@ -159,13 +166,40 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     private func showCreateFileAlert() {
+        showFileNameAlert(title: "New File", confirmTitle: "Create") { [weak self] name in
+            self?.createFile(named: name)
+        }
+    }
+
+    private func showRenameFileAlert(for file: FolderFileStore.FileItem) {
+        showFileNameAlert(
+            title: "Rename File",
+            confirmTitle: "Rename",
+            initialName: file.baseName
+        ) { [weak self] name in
+            self?.renameFile(file, to: name)
+        }
+    }
+
+    private func showFileNameAlert(
+        title: String,
+        confirmTitle: String,
+        initialName: String = "",
+        confirm: @escaping (String) -> Void
+    ) {
         let alert = UIAlertController(
-            title: "New File",
+            title: title,
             message: nil,
             preferredStyle: .alert
         )
-        alert.addTextField { textField in
+        let confirmAction = UIAlertAction(title: confirmTitle, style: .default) { [weak alert] _ in
+            guard let name = alert?.textFields?.first?.text else { return }
+            confirm(name)
+        }
+
+        alert.addTextField { [weak self, weak confirmAction] textField in
             textField.placeholder = "Filename"
+            textField.text = initialName
             textField.autocapitalizationType = .none
             textField.autocorrectionType = .no
             textField.spellCheckingType = .no
@@ -173,28 +207,27 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             textField.returnKeyType = .done
 
             let extensionLabel = UILabel()
-            extensionLabel.text = " .org"
+            extensionLabel.text = " .\(FolderFileStore.fileExtension)"
             extensionLabel.font = .preferredFont(forTextStyle: .body)
             extensionLabel.textColor = .secondaryLabel
             extensionLabel.sizeToFit()
             textField.rightView = extensionLabel
             textField.rightViewMode = .always
+
+            let validate = { [weak textField] in
+                let text = textField?.text ?? ""
+                confirmAction?.isEnabled = self?.fileStore.validatedBaseName(from: text) != nil
+            }
+            textField.addAction(UIAction { _ in validate() }, for: .editingChanged)
+            validate()
         }
 
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        let createAction = UIAlertAction(title: "Create", style: .default) { [weak self, weak alert] _ in
-            guard let self, let name = alert?.textFields?.first?.text else { return }
-            createFile(named: name)
+        alert.addAction(confirmAction)
+        alert.preferredAction = confirmAction
+        present(alert, animated: true) {
+            alert.textFields?.first?.selectAll(nil)
         }
-        createAction.isEnabled = false
-        alert.addAction(createAction)
-        alert.preferredAction = createAction
-
-        alert.textFields?.first?.addAction(UIAction { [weak self, weak alert, weak createAction] _ in
-            let text = alert?.textFields?.first?.text ?? ""
-            createAction?.isEnabled = self?.fileStore.validatedBaseName(from: text) != nil
-        }, for: .editingChanged)
-        present(alert, animated: true)
     }
 
     private func showFolderPicker() {
@@ -225,6 +258,18 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                 try await fileStore.createFile(named: name)
             } catch {
                 showError(error, title: "Couldn’t Create File")
+            }
+        }
+    }
+
+    private func renameFile(_ file: FolderFileStore.FileItem, to name: String) {
+        Task { [weak self] in
+            guard let self else { return }
+
+            do {
+                try await fileStore.renameFile(file, to: name)
+            } catch {
+                showError(error, title: "Couldn’t Rename File")
             }
         }
     }
@@ -277,6 +322,12 @@ extension ViewController: UICollectionViewDelegate {
         guard let file = dataSource.itemIdentifier(for: indexPath) else { return nil }
 
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            let renameAction = UIAction(
+                title: "Rename",
+                image: UIImage(systemName: "pencil")
+            ) { [weak self] _ in
+                self?.showRenameFileAlert(for: file)
+            }
             let deleteAction = UIAction(
                 title: "Delete",
                 image: UIImage(systemName: "trash"),
@@ -284,7 +335,7 @@ extension ViewController: UICollectionViewDelegate {
             ) { [weak self] _ in
                 self?.deleteFile(file)
             }
-            return UIMenu(children: [deleteAction])
+            return UIMenu(children: [renameAction, deleteAction])
         }
     }
 }
