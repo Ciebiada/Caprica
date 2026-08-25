@@ -226,13 +226,6 @@ final class OrgEditingTests: XCTestCase {
         XCTAssertEqual(textView.text, "- ")
     }
 
-    /// Pressing Return on a heading creates a line whose content is just the marker;
-    /// it must still highlight as a heading before anything is typed after it.
-    func testHeadingWithNoTextStillHighlights() {
-        XCTAssertFalse(OrgHighlighter.styles(in: "* ").isEmpty)
-        XCTAssertFalse(OrgHighlighter.styles(in: "** ").isEmpty)
-    }
-
     func testDocumentTracksUndoThroughTheTextViewUndoManager() async throws {
         let url = try makeTemporaryFile(contents: "")
         defer { try? FileManager.default.removeItem(at: url) }

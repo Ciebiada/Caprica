@@ -6,7 +6,8 @@
 import UIKit
 
 @MainActor
-final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumentDelegate {
+final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumentDelegate,
+                                NSTextContentStorageDelegate {
     /// The edits that undo one applied edit, newest first. A reference type so it can
     /// serve as the undo manager's target.
     private final class EditUndoTransaction {
@@ -84,8 +85,12 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             UITraitPreferredContentSizeCategory.self,
             UITraitUserInterfaceStyle.self
         ]) { (controller: FileViewController, _) in
-            controller.refreshStyles()
+            controller.invalidateHighlighting()
         }
+        // TextKit 2 asks its content storage delegate to build a paragraph only when
+        // it is about to lay that paragraph out, so styling costs what is on screen
+        // rather than what is in the document, and typing needs no styling pass.
+        contentStorage?.delegate = self
         loadFile()
     }
 
@@ -206,7 +211,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         if openedWithUnexpectedContents {
             textView.resignFirstResponder()
         }
-        refreshStyles()
         setNeedsUpdateContentUnavailableConfiguration()
     }
 
@@ -270,7 +274,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             length: min(selectedRange.length, textLength - selectionLocation)
         )
         discardEditHistory()
-        refreshStyles()
     }
 
     /// Drops undo edits and any armed shortcut after the text has been replaced
@@ -281,24 +284,32 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.undoManager?.removeAllActions()
     }
 
-    private func refreshStyles() {
-        let baseAttributes: [NSAttributedString.Key: Any] = [
-            .font: UIFont.preferredFont(forTextStyle: .body),
-            .foregroundColor: UIColor.label
-        ]
-        let fullRange = NSRange(location: 0, length: textView.textStorage.length)
-        let undoManager = textView.undoManager
-
-        undoManager?.disableUndoRegistration()
-        textView.textStorage.beginEditing()
-        textView.textStorage.setAttributes(baseAttributes, range: fullRange)
-        for style in OrgHighlighter.styles(in: textView.text) {
-            textView.textStorage.addAttributes(style.attributes, range: style.range)
+    nonisolated func textContentStorage(
+        _ textContentStorage: NSTextContentStorage,
+        textParagraphWith range: NSRange
+    ) -> NSTextParagraph? {
+        MainActor.assumeIsolated {
+            guard let textStorage = textContentStorage.textStorage else { return nil }
+            return OrgHighlighter.styledParagraph(for: range, in: textStorage)
         }
-        textView.textStorage.endEditing()
-        undoManager?.enableUndoRegistration()
+    }
 
-        textView.typingAttributes = baseAttributes
+    /// Discards paragraphs built under different traits, so they are rebuilt with the
+    /// current heading fonts and colours.
+    private func invalidateHighlighting() {
+        guard let contentStorage else { return }
+        let textStorage = textView.textStorage
+        contentStorage.performEditingTransaction {
+            textStorage.edited(
+                .editedAttributes,
+                range: NSRange(location: 0, length: textStorage.length),
+                changeInLength: 0
+            )
+        }
+    }
+
+    private var contentStorage: NSTextContentStorage? {
+        textView.textLayoutManager?.textContentManager as? NSTextContentStorage
     }
 
     private func recordTextChange() {
@@ -307,9 +318,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             return
         }
         document?.text = textView.text
-        if textView.markedTextRange == nil {
-            refreshStyles()
-        }
     }
 
     @discardableResult
