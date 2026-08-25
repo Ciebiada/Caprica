@@ -50,6 +50,8 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     }()
 
     private lazy var dataSource = makeDataSource()
+    private var hasPrewarmedKeyboard = false
+    private var pendingFileViewController: FileViewController?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -57,6 +59,27 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         configureCollectionView()
         bindFileStore()
         fileStore.start()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        prewarmKeyboard()
+    }
+
+    /// Whatever first brings up the keyboard pays to load it, and that cost lands on
+    /// the first file the user opens. Paying it here instead — off screen, while the
+    /// list is just sitting there — keeps it out of the push transition. The field is
+    /// never seen: it has no size, and resigns before the keyboard can animate in.
+    private func prewarmKeyboard() {
+        guard !hasPrewarmedKeyboard, let window = view.window else { return }
+
+        let field = UITextField(frame: .zero)
+        window.addSubview(field)
+        // A refusal here means nothing was warmed, so leave the flag alone and let the
+        // next appearance try again rather than silently skipping it forever.
+        hasPrewarmedKeyboard = field.becomeFirstResponder()
+        field.resignFirstResponder()
+        field.removeFromSuperview()
     }
 
     override func updateContentUnavailableConfiguration(
@@ -310,8 +333,34 @@ extension ViewController: UICollectionViewDelegate {
         collectionView.deselectItem(at: indexPath, animated: true)
         guard let file = dataSource.itemIdentifier(for: indexPath) else { return }
 
+        // A read already in flight is from a row the user has since changed their mind
+        // about: drop it, so the file that opens is the last one tapped rather than
+        // whichever happened to read fastest, and so two documents never sit open on
+        // the same URL.
+        pendingFileViewController?.discardWithoutPresenting()
+
         let viewController = FileViewController(file: file)
-        navigationController?.pushViewController(viewController, animated: true)
+        pendingFileViewController = viewController
+        // Push once the read is done, so the file's text is already in place when the
+        // screen animates in rather than appearing a beat later.
+        viewController.loadThenPresent { [weak self, weak viewController] in
+            guard let self, let viewController else { return }
+            guard pendingFileViewController === viewController else {
+                viewController.discardWithoutPresenting()
+                return
+            }
+            pendingFileViewController = nil
+
+            // The read is asynchronous, so the list may have moved on: an alert or the
+            // folder picker may be up, or we may no longer be the top of the stack.
+            guard let navigationController,
+                  navigationController.topViewController === self,
+                  presentedViewController == nil else {
+                viewController.discardWithoutPresenting()
+                return
+            }
+            navigationController.pushViewController(viewController, animated: true)
+        }
     }
 
     func collectionView(

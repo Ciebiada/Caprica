@@ -36,6 +36,14 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private var document: OrgDocument?
     private var state: State = .loading
     private var pendingShortcut: PendingShortcut?
+    private var hasStartedLoading = false
+    private var pendingPresentation: (@MainActor () -> Void)?
+
+    /// Hidden and empty. It exists purely to give the keyboard layout guide a
+    /// constraint to drive: that keeps the guide's frame maintained and gets us one
+    /// layout pass per frame of the keyboard animation, inside UIKit's own animation,
+    /// without the text view itself ever changing size.
+    private let keyboardTracker = UIView()
 
     private let textView: UITextView = {
         let textView = UITextView(usingTextLayoutManager: true)
@@ -64,11 +72,20 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.translatesAutoresizingMaskIntoConstraints = false
         containerView.addSubview(textView)
 
+        keyboardTracker.isHidden = true
+        keyboardTracker.translatesAutoresizingMaskIntoConstraints = false
+        containerView.addSubview(keyboardTracker)
+
         NSLayoutConstraint.activate([
             textView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
             textView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
             textView.topAnchor.constraint(equalTo: containerView.topAnchor),
-            textView.bottomAnchor.constraint(equalTo: containerView.keyboardLayoutGuide.topAnchor)
+            textView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
+
+            keyboardTracker.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            keyboardTracker.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+            keyboardTracker.topAnchor.constraint(equalTo: containerView.keyboardLayoutGuide.topAnchor),
+            keyboardTracker.bottomAnchor.constraint(equalTo: containerView.bottomAnchor)
         ])
 
         view = containerView
@@ -82,10 +99,46 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         registerForTraitChanges([
             UITraitPreferredContentSizeCategory.self,
             UITraitUserInterfaceStyle.self
-        ]) { (self: FileViewController, _) in
-            self.refreshStyles()
+        ]) { (controller: FileViewController, _) in
+            controller.refreshStyles()
         }
-        loadFile()
+        if !hasStartedLoading {
+            loadFile()
+        }
+        setNeedsUpdateContentUnavailableConfiguration()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // An empty file is there to be typed into, so bring the keyboard up now:
+        // raising it before the push commits lets UIKit run it as part of the
+        // transition rather than as a second animation part-way through. A file with
+        // contents is there to be read first, so leave it to the reader to tap in.
+        // Only on the way in: coming back from a cancelled swipe shouldn't re-raise a
+        // keyboard the reader has since dismissed.
+        if isMovingToParent, state == .loaded, textView.text.isEmpty {
+            textView.becomeFirstResponder()
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // Inset for the keyboard instead of resizing the text view: a bounds change
+        // would make TextKit re-lay-out the document on every frame of the keyboard
+        // animation, whereas a content inset doesn't touch layout at all. The safe
+        // area is subtracted because the text view's automatic inset adjustment
+        // already covers it, and the keyboard sits on top of it.
+        let bottomInset = max(0, keyboardTracker.frame.height - view.safeAreaInsets.bottom)
+        guard textView.contentInset.bottom != bottomInset else { return }
+        let isCoveringMore = bottomInset > textView.contentInset.bottom
+        textView.contentInset.bottom = bottomInset
+        textView.verticalScrollIndicatorInsets.bottom = bottomInset
+
+        // Shrinking the text view used to bring the caret back into view by itself.
+        // An inset doesn't, so as the keyboard covers more of the text, ask for it.
+        if isCoveringMore, textView.isFirstResponder {
+            textView.scrollRangeToVisible(textView.selectedRange)
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -124,7 +177,23 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         }
     }
 
+    /// Reads the file, then calls `present`. Presenting only once the text is in hand
+    /// means the pushed screen appears with its contents already laid out, instead of
+    /// filling in a beat after it arrives.
+    func loadThenPresent(_ present: @escaping @MainActor () -> Void) {
+        pendingPresentation = present
+        loadFile()
+    }
+
+    /// Releases the document for a controller that was loaded but then never
+    /// presented, since `didMove(toParent:)` won't run to close it.
+    func discardWithoutPresenting() {
+        document?.close(completionHandler: nil)
+        document = nil
+    }
+
     private func loadFile() {
+        hasStartedLoading = true
         state = .loading
         textView.isEditable = false
         textView.text = nil
@@ -136,19 +205,29 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         document.open { [weak self, document] success in
             MainActor.assumeIsolated {
                 guard let self, self.document === document else { return }
-                guard success else {
-                    self.state = .failed
-                    self.setNeedsUpdateContentUnavailableConfiguration()
-                    return
-                }
+                self.applyLoadResult(success, from: document)
 
-                self.textView.text = document.text
-                self.textView.isEditable = true
-                self.state = .loaded
-                self.refreshStyles()
-                self.setNeedsUpdateContentUnavailableConfiguration()
+                let present = self.pendingPresentation
+                self.pendingPresentation = nil
+                present?()
             }
         }
+    }
+
+    private func applyLoadResult(_ success: Bool, from document: OrgDocument) {
+        guard success else {
+            state = .failed
+            textView.isEditable = false
+            setNeedsUpdateContentUnavailableConfiguration()
+            return
+        }
+
+        textView.text = document.text
+        discardEditHistory()
+        textView.isEditable = true
+        state = .loaded
+        refreshStyles()
+        setNeedsUpdateContentUnavailableConfiguration()
     }
 
     func textViewDidChange(_ textView: UITextView) {
@@ -210,7 +289,16 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             location: selectionLocation,
             length: min(selectedRange.length, textLength - selectionLocation)
         )
+        discardEditHistory()
         refreshStyles()
+    }
+
+    /// Drops undo edits and any armed shortcut after the text has been replaced
+    /// wholesale. Their ranges index text that is no longer there, and applying one
+    /// would raise an out-of-bounds exception against the new storage.
+    private func discardEditHistory() {
+        pendingShortcut = nil
+        textView.undoManager?.removeAllActions()
     }
 
     private func refreshStyles() {
