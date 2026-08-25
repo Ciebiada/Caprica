@@ -66,11 +66,6 @@ final class FolderFileStore {
         let url: URL
         let isEmpty: Bool
 
-        init(url: URL, isEmpty: Bool) {
-            self.url = url
-            self.isEmpty = isEmpty
-        }
-
         var name: String { url.lastPathComponent }
         var baseName: String { url.deletingPathExtension().lastPathComponent }
     }
@@ -324,17 +319,16 @@ final class FolderFileStore {
             error: &coordinationError
         ) { coordinatedURL in
             do {
+                let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
                 let urls = try FileManager.default.contentsOfDirectory(
                     at: coordinatedURL,
-                    includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                    includingPropertiesForKeys: keys,
                     options: [.skipsHiddenFiles]
                 )
                 let files = urls
                     .compactMap { url -> FileItem? in
                         guard url.pathExtension.caseInsensitiveCompare(fileExtension) == .orderedSame,
-                              let values = try? url.resourceValues(
-                                forKeys: [.isRegularFileKey, .fileSizeKey]
-                              ),
+                              let values = try? url.resourceValues(forKeys: Set(keys)),
                               values.isRegularFile == true else {
                             return nil
                         }

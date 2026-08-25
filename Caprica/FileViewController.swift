@@ -87,7 +87,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             controller.refreshStyles()
         }
         loadFile()
-        setNeedsUpdateContentUnavailableConfiguration()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -174,14 +173,12 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     private func releaseDocument() {
-        guard let document else { return }
-        self.document = nil
-
         // An opening document is still in its closed state, so closing it here would
         // not cancel the read. Its completion above performs the eventual close.
         if state == .loaded {
-            document.close(completionHandler: nil)
+            document?.close(completionHandler: nil)
         }
+        document = nil
     }
 
     private func applyLoadResult(_ success: Bool, from document: OrgDocument) {
