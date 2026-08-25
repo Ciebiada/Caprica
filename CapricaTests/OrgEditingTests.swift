@@ -233,6 +233,107 @@ final class OrgEditingTests: XCTestCase {
         XCTAssertFalse(OrgHighlighter.styles(in: "** ").isEmpty)
     }
 
+    func testDocumentTracksUndoThroughTheTextViewUndoManager() async throws {
+        let url = try makeTemporaryFile(contents: "")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        controller.loadViewIfNeeded()
+        let textView = controller.textView
+        let document = try XCTUnwrap(controller.document)
+        let didLoad = await eventually { textView.isEditable }
+        XCTAssertTrue(didLoad)
+        XCTAssertTrue(document.undoManager === textView.undoManager)
+
+        let undoManager = try XCTUnwrap(textView.undoManager)
+        type("x", in: controller, textView: textView, grouped: true)
+        let didRecordChange = await eventually { document.hasUnsavedChanges }
+        XCTAssertTrue(didRecordChange)
+
+        undoManager.undo()
+        XCTAssertEqual(textView.text, "")
+        let didRecordUndo = await eventually { !document.hasUnsavedChanges }
+        XCTAssertTrue(didRecordUndo)
+
+        undoManager.redo()
+        XCTAssertEqual(textView.text, "x")
+        let didRecordRedo = await eventually { document.hasUnsavedChanges }
+        XCTAssertTrue(didRecordRedo)
+
+        let closeSucceeded = await document.close()
+        XCTAssertTrue(closeSucceeded)
+    }
+
+    func testReleasingAnOpeningDocumentClosesItAfterOpenFinishes() async throws {
+        let url = try makeTemporaryFile(contents: "Contents")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        let parent = UIViewController()
+        parent.addChild(controller)
+        controller.didMove(toParent: parent)
+        controller.loadViewIfNeeded()
+        let document = try XCTUnwrap(controller.document)
+
+        // The open completion runs on the main actor, so releasing synchronously here
+        // reliably exercises the in-flight path before that completion can execute.
+        controller.willMove(toParent: nil)
+        controller.removeFromParent()
+        XCTAssertNil(controller.document)
+        let didCloseAfterOpening = await eventually {
+            document.fileModificationDate != nil && document.documentState.contains(.closed)
+        }
+        XCTAssertTrue(didCloseAfterOpening)
+    }
+
+    func testKnownEmptyFileRequestsFocusOnFirstAppearance() async throws {
+        let url = try makeTemporaryFile(contents: "")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let controller = FileViewController(file: .init(url: url, isEmpty: true))
+        let windowScene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.first as? UIWindowScene
+        )
+        let window = UIWindow(windowScene: windowScene)
+        defer { window.isHidden = true }
+        let root = UIViewController()
+        let navigationController = UINavigationController(rootViewController: root)
+        window.rootViewController = navigationController
+        window.makeKeyAndVisible()
+        navigationController.pushViewController(controller, animated: false)
+
+        let didFocus = await eventually { controller.textView.isFirstResponder }
+        XCTAssertTrue(didFocus)
+
+        let document = try XCTUnwrap(controller.document)
+        navigationController.popViewController(animated: false)
+        let didClose = await eventually { document.documentState.contains(.closed) }
+        XCTAssertTrue(didClose)
+    }
+
+    func testTypingBeforeKnownEmptyFileFinishesOpeningIsPreserved() async throws {
+        let url = try makeTemporaryFile(contents: "")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let controller = FileViewController(file: .init(url: url, isEmpty: true))
+        controller.loadViewIfNeeded()
+        let textView = controller.textView
+        let document = try XCTUnwrap(controller.document)
+
+        XCTAssertTrue(textView.isEditable)
+        textView.text = "x"
+        controller.textViewDidChange(textView)
+
+        let didRecordChange = await eventually { document.hasUnsavedChanges }
+        XCTAssertTrue(didRecordChange)
+        XCTAssertEqual(textView.text, "x")
+        XCTAssertEqual(document.text, "x")
+        XCTAssertTrue(document.hasUnsavedChanges)
+
+        let closeSucceeded = await document.close()
+        XCTAssertTrue(closeSucceeded)
+    }
+
     /// Feeds one character through the delegate and asserts the editor intercepted it.
     private func type(
         _ text: String,
@@ -273,13 +374,35 @@ final class OrgEditingTests: XCTestCase {
         (text as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
     }
 
+    private func makeTemporaryFile(contents: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appending(path: UUID().uuidString)
+            .appendingPathExtension("org")
+        try Data(contents.utf8).write(to: url, options: .atomic)
+        return url
+    }
+
+    private func eventually(
+        timeout: Duration = .seconds(2),
+        condition: @escaping @MainActor () -> Bool
+    ) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while clock.now < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
     private func makeEditor(
         initialText: String
     ) throws -> (FileViewController, UITextView, UndoManager) {
         let controller = FileViewController(file: .init(
-            url: URL(fileURLWithPath: "/tmp/OrgEditingTests.org")
+            url: URL(fileURLWithPath: "/tmp/OrgEditingTests.org"),
+            isEmpty: false
         ))
-        let textView = controller.textViewForTesting
+        let textView = controller.textView
         textView.delegate = controller
         textView.text = initialText
         textView.selectedRange = caret(atEndOf: initialText)

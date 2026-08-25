@@ -33,19 +33,12 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     private let file: FolderFileStore.FileItem
-    private var document: OrgDocument?
+    private(set) var document: OrgDocument?
     private var state: State = .loading
     private var pendingShortcut: PendingShortcut?
-    private var hasStartedLoading = false
-    private var pendingPresentation: (@MainActor () -> Void)?
+    private var textChangedWhileLoading = false
 
-    /// Hidden and empty. It exists purely to give the keyboard layout guide a
-    /// constraint to drive: that keeps the guide's frame maintained and gets us one
-    /// layout pass per frame of the keyboard animation, inside UIKit's own animation,
-    /// without the text view itself ever changing size.
-    private let keyboardTracker = UIView()
-
-    private let textView: UITextView = {
+    let textView: UITextView = {
         let textView = UITextView(usingTextLayoutManager: true)
         textView.isEditable = false
         textView.alwaysBounceVertical = true
@@ -72,20 +65,11 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.translatesAutoresizingMaskIntoConstraints = false
         containerView.addSubview(textView)
 
-        keyboardTracker.isHidden = true
-        keyboardTracker.translatesAutoresizingMaskIntoConstraints = false
-        containerView.addSubview(keyboardTracker)
-
         NSLayoutConstraint.activate([
             textView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
             textView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
             textView.topAnchor.constraint(equalTo: containerView.topAnchor),
-            textView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
-
-            keyboardTracker.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
-            keyboardTracker.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
-            keyboardTracker.topAnchor.constraint(equalTo: containerView.keyboardLayoutGuide.topAnchor),
-            keyboardTracker.bottomAnchor.constraint(equalTo: containerView.bottomAnchor)
+            textView.bottomAnchor.constraint(equalTo: containerView.keyboardLayoutGuide.topAnchor)
         ])
 
         view = containerView
@@ -102,9 +86,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         ]) { (controller: FileViewController, _) in
             controller.refreshStyles()
         }
-        if !hasStartedLoading {
-            loadFile()
-        }
+        loadFile()
         setNeedsUpdateContentUnavailableConfiguration()
     }
 
@@ -116,28 +98,8 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         // contents is there to be read first, so leave it to the reader to tap in.
         // Only on the way in: coming back from a cancelled swipe shouldn't re-raise a
         // keyboard the reader has since dismissed.
-        if isMovingToParent, state == .loaded, textView.text.isEmpty {
+        if isMovingToParent, file.isEmpty, textView.text.isEmpty {
             textView.becomeFirstResponder()
-        }
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        // Inset for the keyboard instead of resizing the text view: a bounds change
-        // would make TextKit re-lay-out the document on every frame of the keyboard
-        // animation, whereas a content inset doesn't touch layout at all. The safe
-        // area is subtracted because the text view's automatic inset adjustment
-        // already covers it, and the keyboard sits on top of it.
-        let bottomInset = max(0, keyboardTracker.frame.height - view.safeAreaInsets.bottom)
-        guard textView.contentInset.bottom != bottomInset else { return }
-        let isCoveringMore = bottomInset > textView.contentInset.bottom
-        textView.contentInset.bottom = bottomInset
-        textView.verticalScrollIndicatorInsets.bottom = bottomInset
-
-        // Shrinking the text view used to bring the caret back into view by itself.
-        // An inset doesn't, so as the keyboard covers more of the text, ask for it.
-        if isCoveringMore, textView.isFirstResponder {
-            textView.scrollRangeToVisible(textView.selectedRange)
         }
     }
 
@@ -151,7 +113,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     override func didMove(toParent parent: UIViewController?) {
         super.didMove(toParent: parent)
         if parent == nil {
-            document?.close(completionHandler: nil)
+            releaseDocument()
         }
     }
 
@@ -160,7 +122,11 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     ) {
         switch state {
         case .loading:
-            contentUnavailableConfiguration = UIContentUnavailableConfiguration.loading()
+            // A known-empty file is already usable while UIDocument finishes opening.
+            // Covering it with a loading view would flash a spinner through the push.
+            contentUnavailableConfiguration = file.isEmpty
+                ? nil
+                : UIContentUnavailableConfiguration.loading()
         case .loaded:
             contentUnavailableConfiguration = nil
         case .failed:
@@ -177,40 +143,44 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         }
     }
 
-    /// Reads the file, then calls `present`. Presenting only once the text is in hand
-    /// means the pushed screen appears with its contents already laid out, instead of
-    /// filling in a beat after it arrives.
-    func loadThenPresent(_ present: @escaping @MainActor () -> Void) {
-        pendingPresentation = present
-        loadFile()
-    }
-
-    /// Releases the document for a controller that was loaded but then never
-    /// presented, since `didMove(toParent:)` won't run to close it.
-    func discardWithoutPresenting() {
-        document?.close(completionHandler: nil)
-        document = nil
-    }
-
     private func loadFile() {
-        hasStartedLoading = true
         state = .loading
-        textView.isEditable = false
+        textChangedWhileLoading = false
+        // The directory scan has already established that a zero-byte file is empty.
+        // Let it participate in first-responder setup before the push starts instead
+        // of waiting for UIDocument's asynchronous open completion.
+        textView.isEditable = file.isEmpty
         textView.text = nil
         setNeedsUpdateContentUnavailableConfiguration()
 
         let document = OrgDocument(fileURL: file.url)
         document.delegate = self
+        document.undoManager = textView.undoManager
         self.document = document
         document.open { [weak self, document] success in
             MainActor.assumeIsolated {
-                guard let self, self.document === document else { return }
+                guard let self, self.document === document else {
+                    // `close` is not cancellation for an open already in flight.
+                    // If this controller went away or started another load, close
+                    // the document after the open has actually finished instead.
+                    if success {
+                        document.close(completionHandler: nil)
+                    }
+                    return
+                }
                 self.applyLoadResult(success, from: document)
-
-                let present = self.pendingPresentation
-                self.pendingPresentation = nil
-                present?()
             }
+        }
+    }
+
+    private func releaseDocument() {
+        guard let document else { return }
+        self.document = nil
+
+        // An opening document is still in its closed state, so closing it here would
+        // not cancel the read. Its completion above performs the eventual close.
+        if state == .loaded {
+            document.close(completionHandler: nil)
         }
     }
 
@@ -218,14 +188,27 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         guard success else {
             state = .failed
             textView.isEditable = false
+            textView.resignFirstResponder()
             setNeedsUpdateContentUnavailableConfiguration()
             return
         }
 
-        textView.text = document.text
-        discardEditHistory()
+        let openedWithUnexpectedContents = file.isEmpty && !document.text.isEmpty
+        if textChangedWhileLoading, document.text.isEmpty {
+            // Opening a local empty file normally completes long before a key can be
+            // pressed. Still, never discard input if the user beats that completion.
+            document.text = textView.text
+            document.updateChangeCount(.done)
+        } else {
+            textView.text = document.text
+            discardEditHistory()
+        }
+        textChangedWhileLoading = false
         textView.isEditable = true
         state = .loaded
+        if openedWithUnexpectedContents {
+            textView.resignFirstResponder()
+        }
         refreshStyles()
         setNeedsUpdateContentUnavailableConfiguration()
     }
@@ -322,8 +305,11 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     private func recordTextChange() {
+        if state == .loading {
+            textChangedWhileLoading = true
+            return
+        }
         document?.text = textView.text
-        document?.updateChangeCount(.done)
         if textView.markedTextRange == nil {
             refreshStyles()
         }
@@ -363,9 +349,3 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         )
     }
 }
-
-#if DEBUG
-extension FileViewController {
-    var textViewForTesting: UITextView { textView }
-}
-#endif

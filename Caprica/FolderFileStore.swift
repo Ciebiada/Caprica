@@ -64,6 +64,12 @@ final class FolderFileStore {
 
     nonisolated struct FileItem: Hashable, Sendable {
         let url: URL
+        let isEmpty: Bool
+
+        init(url: URL, isEmpty: Bool) {
+            self.url = url
+            self.isEmpty = isEmpty
+        }
 
         var name: String { url.lastPathComponent }
         var baseName: String { url.deletingPathExtension().lastPathComponent }
@@ -320,15 +326,20 @@ final class FolderFileStore {
             do {
                 let urls = try FileManager.default.contentsOfDirectory(
                     at: coordinatedURL,
-                    includingPropertiesForKeys: [.isRegularFileKey],
+                    includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
                     options: [.skipsHiddenFiles]
                 )
                 let files = urls
-                    .filter {
-                        $0.pathExtension.caseInsensitiveCompare(fileExtension) == .orderedSame
-                            && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                    .compactMap { url -> FileItem? in
+                        guard url.pathExtension.caseInsensitiveCompare(fileExtension) == .orderedSame,
+                              let values = try? url.resourceValues(
+                                forKeys: [.isRegularFileKey, .fileSizeKey]
+                              ),
+                              values.isRegularFile == true else {
+                            return nil
+                        }
+                        return FileItem(url: url, isEmpty: values.fileSize == 0)
                     }
-                    .map(FileItem.init)
                     .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 result = .success(files)
             } catch {
