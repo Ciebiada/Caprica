@@ -29,6 +29,17 @@ enum OrgEditing {
         text == "\n" || text == " " || shortcutMarkers.contains(text)
     }
 
+    /// Whether the caret sits right after a complete line prefix, at the point where
+    /// the line's own text begins.
+    static func caretFollowsPrefix(in text: NSString, selectedRange: NSRange) -> Bool {
+        guard selectedRange.length == 0,
+              let line = LineContext(in: text, selectedRange: selectedRange),
+              let prefix = prefix(in: line.text) else {
+            return false
+        }
+        return selectedRange.location == line.contentStart(after: prefix)
+    }
+
     static func edit(
         in text: String,
         selectedRange: NSRange,
@@ -48,7 +59,7 @@ enum OrgEditing {
     ) -> Edit? {
         guard selectedRange.length == 0,
               shortcutMarkers.contains(replacementText),
-              let line = LineContext(in: text, selectedRange: selectedRange) else {
+              let line = LineContext(in: text as NSString, selectedRange: selectedRange) else {
             return nil
         }
 
@@ -71,13 +82,11 @@ enum OrgEditing {
 
     private static func newlineEdit(in text: String, selectedRange: NSRange) -> Edit? {
         guard selectedRange.length == 0,
-              let line = LineContext(in: text, selectedRange: selectedRange),
+              let line = LineContext(in: text as NSString, selectedRange: selectedRange),
               let prefix = prefix(in: line.text) else {
             return nil
         }
-        guard selectedRange.location >= line.range.location + prefix.matchedText.utf16.count else {
-            return nil
-        }
+        guard selectedRange.location >= line.contentStart(after: prefix) else { return nil }
 
         if line.text == prefix.matchedText, selectedRange.location == line.contentEnd {
             if prefix.isList,
@@ -123,7 +132,7 @@ enum OrgEditing {
 
     private static func spaceEdit(in text: String, selectedRange: NSRange) -> Edit? {
         guard selectedRange.length == 0,
-              let line = LineContext(in: text, selectedRange: selectedRange) else {
+              let line = LineContext(in: text as NSString, selectedRange: selectedRange) else {
             return nil
         }
 
@@ -169,13 +178,17 @@ enum OrgEditing {
 
         var contentEnd: Int { NSMaxRange(range) }
 
+        /// Where the line's own text begins, once `prefix` is out of the way.
+        func contentStart(after prefix: Prefix) -> Int {
+            range.location + prefix.matchedText.utf16.count
+        }
+
         /// The text before the cursor with any leading indentation removed.
         var contentBeforeCursor: String {
             String(textBeforeCursor.drop { OrgEditing.isHorizontalWhitespace($0) })
         }
 
-        init?(in string: String, selectedRange: NSRange) {
-            let string = string as NSString
+        init?(in string: NSString, selectedRange: NSRange) {
             guard selectedRange.location <= string.length else { return nil }
 
             let lineRange = OrgEditing.lineRange(in: string, containing: selectedRange.location)

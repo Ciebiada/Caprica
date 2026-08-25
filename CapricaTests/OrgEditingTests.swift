@@ -28,6 +28,24 @@ final class OrgEditingTests: XCTestCase {
         }
     }
 
+    func testCaretAfterAPrefixCountsAsTheStartOfTheLine() {
+        for prefix in ["* ", "*** ", "  - ", "\t+ ", "  - [ ] ", "- [X] "] {
+            let text = "before\n" + prefix
+            XCTAssertTrue(OrgEditing.caretFollowsPrefix(
+                in: text as NSString,
+                selectedRange: caret(atEndOf: text)
+            ), text)
+        }
+
+        for (text, location) in [("", 0), ("*", 1), ("plain ", 6), ("* heading ", 10),
+                                 ("  x ", 4), ("* heading", 1)] {
+            XCTAssertFalse(OrgEditing.caretFollowsPrefix(
+                in: text as NSString,
+                selectedRange: NSRange(location: location, length: 0)
+            ), text)
+        }
+    }
+
     func testReturnDoesNotContinueIndentedStarsAsHeadings() {
         for text in ["  * note", "\t* note", "  ** note"] {
             XCTAssertNil(OrgEditing.edit(

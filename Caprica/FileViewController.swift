@@ -218,6 +218,33 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         recordTextChange()
     }
 
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        updateAutocapitalization()
+    }
+
+    /// Every caret move lands here, including the ones `apply(_:)` makes, so this is
+    /// where the keyboard's shift state is kept honest.
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        updateAutocapitalization()
+    }
+
+    /// The keyboard reads the characters before the caret to decide whether to shift,
+    /// and an Org prefix like `* ` or `- [ ] ` looks mid-sentence to it. Borrow
+    /// `.words` for the keystroke that starts such a line, so it capitalizes the way
+    /// the start of a line does. Each crossing costs an input view reload, so only
+    /// change the trait when it actually differs.
+    private func updateAutocapitalization() {
+        guard textView.isFirstResponder else { return }
+
+        let capitalization: UITextAutocapitalizationType = OrgEditing.caretFollowsPrefix(
+            in: textView.textStorage.mutableString,
+            selectedRange: textView.selectedRange
+        ) ? .words : .sentences
+        guard textView.autocapitalizationType != capitalization else { return }
+        textView.autocapitalizationType = capitalization
+        textView.reloadInputViews()
+    }
+
     func textView(
         _ textView: UITextView,
         shouldChangeTextIn range: NSRange,
