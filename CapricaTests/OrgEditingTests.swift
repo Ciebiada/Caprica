@@ -110,6 +110,49 @@ final class OrgEditingTests: XCTestCase {
         }
     }
 
+    func testStarShortcutDemotesAnEmptyHeading() throws {
+        let cases = [
+            ("* *", "** "),
+            ("** *", "*** "),
+            ("*\t*", "**\t")
+        ]
+
+        for (text, expected) in cases {
+            let edit = try XCTUnwrap(OrgEditing.edit(
+                in: text,
+                selectedRange: caret(atEndOf: text),
+                replacementText: " "
+            ))
+            XCTAssertEqual(applying(edit, to: text), expected, "text: \(text)")
+        }
+    }
+
+    func testStarShortcutOnlyAppliesToAnEmptyHeadingPrefix() {
+        for text in ["* Heading *", "- *", "  - [ ] *", "  * *", "* -", "* x"] {
+            XCTAssertNil(
+                OrgEditing.edit(
+                    in: text,
+                    selectedRange: caret(atEndOf: text),
+                    replacementText: " "
+                ),
+                "text: \(text)"
+            )
+        }
+    }
+
+    func testHeadingDemotionUndoRestoresTheOriginalHeading() throws {
+        let (controller, textView, undoManager) = try makeEditor(initialText: "* ")
+
+        type("*", in: controller, textView: textView, grouped: true)
+        XCTAssertEqual(textView.text, "* *")
+
+        type(" ", in: controller, textView: textView, grouped: true)
+        XCTAssertEqual(textView.text, "** ")
+
+        undoManager.undo()
+        XCTAssertEqual(textView.text, "* ")
+    }
+
     func testReturnBeforeOrInsidePrefixFallsBackToNormalInsertion() {
         let cases = [("* Heading", 2), ("- Item", 2), ("+ [ ] Task", 6)]
         for (text, prefixLength) in cases {

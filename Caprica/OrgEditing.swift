@@ -17,7 +17,9 @@ enum OrgEditing {
         }
     }
 
-    private static let shortcutMarkers: Set<String> = ["-", "+", "x", "X"]
+    private static let listShortcutMarkers: Set<String> = ["-", "+", "x", "X"]
+    private static let headingShortcutMarker = "*"
+    private static let shortcutMarkers = listShortcutMarkers.union([headingShortcutMarker])
     private static let bulletCharacters: Set<Character> = ["-", "+"]
     private static let checkboxStates: Set<Character> = [" ", "x", "X", "-"]
 
@@ -53,10 +55,12 @@ enum OrgEditing {
         let startsCheckboxShortcut = line.contentBeforeCursor.isEmpty
             && isCheckboxTrigger(replacementText)
         let existingPrefix = prefix(in: line.textBeforeCursor)
-        let followsEmptyListMarker = existingPrefix?.isList == true
-            && line.textBeforeCursor == existingPrefix?.matchedText
+        let followsEmptyMarker = existingPrefix.map {
+            line.textBeforeCursor == $0.matchedText
+                && $0.shortcutReplacement(for: replacementText) != nil
+        } ?? false
 
-        guard startsCheckboxShortcut || followsEmptyListMarker else { return nil }
+        guard startsCheckboxShortcut || followsEmptyMarker else { return nil }
 
         return Edit(
             range: selectedRange,
@@ -140,19 +144,9 @@ enum OrgEditing {
 
         let textBeforeTypedMarker = String(line.textBeforeCursor.dropLast())
         guard let prefix = prefix(in: textBeforeTypedMarker),
-              prefix.isList,
-              textBeforeTypedMarker == prefix.matchedText else {
+              textBeforeTypedMarker == prefix.matchedText,
+              let replacement = prefix.shortcutReplacement(for: typedMarker) else {
             return nil
-        }
-
-        let replacement: String
-        if prefix.matches(shortcut: typedMarker) {
-            replacement = prefix.indentation + "  " + prefix.marker
-        } else {
-            let marker = isCheckboxTrigger(typedMarker)
-                ? checkboxMarker(bullet: "-")
-                : typedMarker + " "
-            replacement = prefix.indentation + marker
         }
 
         return Edit(
@@ -224,7 +218,27 @@ enum OrgEditing {
             }
         }
 
-        func matches(shortcut: String) -> Bool {
+        /// The prefix that typing `shortcut` right after this one — on a line holding
+        /// nothing else — produces: repeating a marker goes one level deeper, any other
+        /// marker swaps this one out. `nil` when the shortcut means nothing here.
+        func shortcutReplacement(for shortcut: String) -> String? {
+            switch kind {
+            case .heading:
+                guard shortcut == OrgEditing.headingShortcutMarker else { return nil }
+                return indentation + OrgEditing.headingShortcutMarker + marker
+            case .bullet, .checkbox:
+                guard OrgEditing.listShortcutMarkers.contains(shortcut) else { return nil }
+                if repeats(shortcut: shortcut) {
+                    return indentation + "  " + marker
+                }
+                let swappedMarker = OrgEditing.isCheckboxTrigger(shortcut)
+                    ? OrgEditing.checkboxMarker(bullet: "-")
+                    : shortcut + " "
+                return indentation + swappedMarker
+            }
+        }
+
+        private func repeats(shortcut: String) -> Bool {
             switch kind {
             case .heading: false
             case let .bullet(bullet): shortcut == bullet
