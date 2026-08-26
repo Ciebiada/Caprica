@@ -7,7 +7,7 @@ import UIKit
 
 @MainActor
 final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumentDelegate,
-                                NSTextContentStorageDelegate {
+                                @preconcurrency NSTextContentStorageDelegate {
     /// The edits that undo one applied edit, newest first. A reference type so it can
     /// serve as the undo manager's target.
     private final class EditUndoTransaction {
@@ -255,10 +255,17 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         let pendingShortcut = self.pendingShortcut
         self.pendingShortcut = nil
 
-        guard OrgEditing.handlesReplacement(text) else { return true }
+        guard OrgEditing.handlesReplacement(
+            text,
+            replacementRange: range,
+            selectedRange: textView.selectedRange
+        ) else { return true }
 
+        // The storage's own string, so looking for an edit costs no copy of the
+        // document.
+        let string = textView.textStorage.mutableString
         if let edit = OrgEditing.edit(
-            in: textView.text,
+            in: string,
             selectedRange: range,
             replacementText: text
         ) {
@@ -274,7 +281,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         }
 
         if let edit = OrgEditing.pendingShortcutEdit(
-            in: textView.text,
+            in: string,
             selectedRange: range,
             replacementText: text
         ) {
@@ -311,14 +318,12 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.undoManager?.removeAllActions()
     }
 
-    nonisolated func textContentStorage(
+    func textContentStorage(
         _ textContentStorage: NSTextContentStorage,
         textParagraphWith range: NSRange
     ) -> NSTextParagraph? {
-        MainActor.assumeIsolated {
-            guard let textStorage = textContentStorage.textStorage else { return nil }
-            return OrgHighlighter.styledParagraph(for: range, in: textStorage)
-        }
+        guard let textStorage = textContentStorage.textStorage else { return nil }
+        return OrgHighlighter.styledParagraph(for: range, in: textStorage)
     }
 
     /// Discards paragraphs built under different traits, so they are rebuilt with the
@@ -367,7 +372,16 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         }
         textView.undoManager?.setActionName("Typing")
 
-        textView.textStorage.replaceCharacters(in: edit.range, with: edit.replacement)
+        // Typed with the attributes UIKit would have used, rather than as bare
+        // characters: an insertion into empty storage has no neighbouring run to
+        // inherit from, and would otherwise render in the system default font.
+        textView.textStorage.replaceCharacters(
+            in: edit.range,
+            with: NSAttributedString(
+                string: edit.replacement,
+                attributes: textView.typingAttributes
+            )
+        )
         textView.selectedRange = edit.selectedRange
         recordTextChange()
         return transaction

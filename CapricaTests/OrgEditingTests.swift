@@ -20,7 +20,7 @@ final class OrgEditingTests: XCTestCase {
 
         for (text, expectedPrefix) in cases {
             let edit = try XCTUnwrap(OrgEditing.edit(
-                in: text,
+                in: text as NSString,
                 selectedRange: caret(atEndOf: text),
                 replacementText: "\n"
             ))
@@ -49,7 +49,7 @@ final class OrgEditingTests: XCTestCase {
     func testReturnDoesNotContinueIndentedStarsAsHeadings() {
         for text in ["  * note", "\t* note", "  ** note"] {
             XCTAssertNil(OrgEditing.edit(
-                in: text,
+                in: text as NSString,
                 selectedRange: caret(atEndOf: text),
                 replacementText: "\n"
             ))
@@ -98,10 +98,103 @@ final class OrgEditingTests: XCTestCase {
         XCTAssertEqual(applying(edit, to: text), "  - Earlier\n\n    ")
     }
 
+    func testBackspaceAtItemStartJoinsTheItemAbove() throws {
+        let cases = [
+            ("- Parent\n- |Item", "- Parent|Item"),
+            ("- Parent\n  + [X] |Task", "- Parent|Task"),
+            ("* Heading\n- |Item", "* Heading|Item"),
+            ("- Parent\n- |", "- Parent|")
+        ]
+
+        for (markedText, expected) in cases {
+            XCTAssertEqual(try backspacing(markedText), expected, "text: \(markedText)")
+        }
+    }
+
+    func testBackspaceAtItemStartJoinsAcrossLineEndingStyles() throws {
+        for lineEnding in ["\n", "\r\n", "\r"] {
+            let markedText = "- Parent\(lineEnding)  - [ ] |Task"
+
+            XCTAssertEqual(
+                try backspacing(markedText),
+                "- Parent|Task",
+                "line ending: \(lineEnding.debugDescription)"
+            )
+        }
+    }
+
+    func testBackspaceWithNoItemAboveRemovesOnlyTheMarker() throws {
+        // The top of the document, a plain paragraph, and a blank line are nothing to
+        // join, so the text keeps its own line and its indentation.
+        let cases = [
+            ("- |Item", "|Item"),
+            ("  + [ ] |Task", "  |Task"),
+            ("** |Heading", "|Heading"),
+            ("- |", "|"),
+            ("Intro\n* |Heading", "Intro\n|Heading"),
+            ("- Parent\n\n  - |Item", "- Parent\n\n  |Item")
+        ]
+
+        for (markedText, expected) in cases {
+            XCTAssertEqual(try backspacing(markedText), expected, "text: \(markedText)")
+        }
+    }
+
+    func testOnlyBackspaceRemovesThePrefixAtTheDelegateBoundary() throws {
+        let (controller, textView, _) = try makeEditor(initialText: "- Item")
+        // The space closing the prefix, deleted three ways.
+        let space = NSRange(location: 1, length: 1)
+
+        textView.selectedRange = space
+        XCTAssertTrue(deletes(space, in: controller, textView: textView), "selection")
+
+        textView.selectedRange = NSRange(location: space.location, length: 0)
+        XCTAssertTrue(deletes(space, in: controller, textView: textView), "forward delete")
+
+        textView.selectedRange = NSRange(location: NSMaxRange(space), length: 0)
+        XCTAssertFalse(deletes(space, in: controller, textView: textView), "backspace")
+        XCTAssertEqual(textView.text, "Item")
+    }
+
+    func testBackspaceElsewhereFallsBackToNormalDeletion() {
+        // Inside the prefix, inside the text, on a plain line, and deleting a selection.
+        let cases = [
+            ("- Item", NSRange(location: 0, length: 1)),
+            ("- Item", NSRange(location: 3, length: 1)),
+            ("plain text", NSRange(location: 5, length: 1)),
+            ("- Item", NSRange(location: 0, length: 2))
+        ]
+
+        for (text, range) in cases {
+            XCTAssertNil(
+                OrgEditing.edit(in: text as NSString, selectedRange: range, replacementText: ""),
+                "text: \(text), range: \(NSStringFromRange(range))"
+            )
+        }
+    }
+
+    func testAppliedEditsCarryTheDocumentsTypingAttributes() throws {
+        // An insertion into empty storage has nothing to inherit attributes from, so
+        // this is where an unattributed edit shows up: invisible text and a caret
+        // sized for the system default font.
+        let (controller, textView, _) = try makeEditor(initialText: "")
+        let expected = textView.typingAttributes
+
+        type("x", in: controller, textView: textView)
+
+        XCTAssertEqual(textView.text, "x")
+        let attributes = textView.textStorage.attributes(at: 0, effectiveRange: nil)
+        XCTAssertEqual(attributes[.font] as? UIFont, expected[.font] as? UIFont)
+        XCTAssertEqual(
+            attributes[.foregroundColor] as? UIColor,
+            expected[.foregroundColor] as? UIColor
+        )
+    }
+
     func testCheckboxShortcutIsARegularMechanicalEdit() throws {
         let typedText = "x"
         let edit = try XCTUnwrap(OrgEditing.edit(
-            in: typedText,
+            in: typedText as NSString,
             selectedRange: caret(atEndOf: typedText),
             replacementText: " "
         ))
@@ -120,7 +213,7 @@ final class OrgEditingTests: XCTestCase {
 
         for (text, expected) in cases {
             let edit = try XCTUnwrap(OrgEditing.edit(
-                in: text,
+                in: text as NSString,
                 selectedRange: caret(atEndOf: text),
                 replacementText: " "
             ))
@@ -137,7 +230,7 @@ final class OrgEditingTests: XCTestCase {
 
         for (text, expected) in cases {
             let edit = try XCTUnwrap(OrgEditing.edit(
-                in: text,
+                in: text as NSString,
                 selectedRange: caret(atEndOf: text),
                 replacementText: " "
             ))
@@ -149,7 +242,7 @@ final class OrgEditingTests: XCTestCase {
         for text in ["* Heading *", "- *", "  - [ ] *", "  * *", "* -", "* x"] {
             XCTAssertNil(
                 OrgEditing.edit(
-                    in: text,
+                    in: text as NSString,
                     selectedRange: caret(atEndOf: text),
                     replacementText: " "
                 ),
@@ -177,7 +270,7 @@ final class OrgEditingTests: XCTestCase {
             for location in 0..<prefixLength {
                 XCTAssertNil(
                     OrgEditing.edit(
-                        in: text,
+                        in: text as NSString,
                         selectedRange: NSRange(location: location, length: 0),
                         replacementText: "\n"
                     ),
@@ -369,9 +462,35 @@ final class OrgEditingTests: XCTestCase {
         if grouped { undoManager?.endUndoGrouping() }
     }
 
+    /// Whether the editor left `range`'s deletion to UIKit, given the text view's
+    /// current selection.
+    private func deletes(
+        _ range: NSRange,
+        in controller: FileViewController,
+        textView: UITextView
+    ) -> Bool {
+        controller.textView(textView, shouldChangeTextIn: range, replacementText: "")
+    }
+
+    /// Backspaces at the `|` caret marker in `markedText` and returns the resulting
+    /// text, marked the same way at the caret the edit leaves behind.
+    private func backspacing(_ markedText: String) throws -> String {
+        let caretIndex = try XCTUnwrap(markedText.firstIndex(of: "|"))
+        let caret = markedText[..<caretIndex].utf16.count
+        let text = markedText.replacingOccurrences(of: "|", with: "")
+
+        let edit = try XCTUnwrap(OrgEditing.edit(
+            in: text as NSString,
+            selectedRange: NSRange(location: caret - 1, length: 1),
+            replacementText: ""
+        ))
+        return (applying(edit, to: text) as NSString)
+            .replacingCharacters(in: edit.selectedRange, with: "|")
+    }
+
     private func returnEdit(atEndOf text: String) throws -> OrgEditing.Edit {
         try XCTUnwrap(OrgEditing.edit(
-            in: text,
+            in: text as NSString,
             selectedRange: caret(atEndOf: text),
             replacementText: "\n"
         ))

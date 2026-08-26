@@ -23,43 +23,72 @@ enum OrgEditing {
     private static let bulletCharacters: Set<Character> = ["-", "+"]
     private static let checkboxStates: Set<Character> = [" ", "x", "X", "-"]
 
-    /// Whether a replacement can produce a mechanical edit at all, so callers can
-    /// skip materializing the document for ordinary typing.
-    static func handlesReplacement(_ text: String) -> Bool {
-        text == "\n" || text == " " || shortcutMarkers.contains(text)
+    /// Whether a replacement can produce a mechanical edit at all, so callers can skip
+    /// the work of looking for one on every other keystroke.
+    ///
+    /// Every deletion reaches the caller as an empty replacement, so it takes the
+    /// selection standing before the change to tell them apart: a backspace leaves the
+    /// caret collapsed right after the one character it removes, where forward delete
+    /// leaves it before that character, deleting a selection leaves a selection, and
+    /// deleting a word back spans more than a character. Only a backspace is a
+    /// candidate; whether it lands anywhere interesting is `edit`'s to say.
+    static func handlesReplacement(
+        _ text: String,
+        replacementRange: NSRange,
+        selectedRange: NSRange
+    ) -> Bool {
+        guard !text.isEmpty else {
+            return replacementRange.length == 1
+                && selectedRange == NSRange(location: NSMaxRange(replacementRange), length: 0)
+        }
+        return text == "\n" || text == " " || shortcutMarkers.contains(text)
     }
 
     /// Whether the caret sits right after a complete line prefix, at the point where
     /// the line's own text begins.
     static func caretFollowsPrefix(in text: NSString, selectedRange: NSRange) -> Bool {
-        guard selectedRange.length == 0,
-              let line = LineContext(in: text, selectedRange: selectedRange),
-              let prefix = prefix(in: line.text) else {
-            return false
+        selectedRange.length == 0
+            && prefixEndingAtCaret(in: text, caret: selectedRange.location) != nil
+    }
+
+    /// The line and prefix at `caret`, when the caret sits at the point where the
+    /// line's own text begins.
+    private static func prefixEndingAtCaret(
+        in string: NSString,
+        caret: Int
+    ) -> (line: LineContext, prefix: Prefix)? {
+        guard let line = LineContext(
+                  in: string,
+                  selectedRange: NSRange(location: caret, length: 0)
+              ),
+              let prefix = prefix(in: line.text),
+              caret == line.contentStart(after: prefix) else {
+            return nil
         }
-        return selectedRange.location == line.contentStart(after: prefix)
+        return (line, prefix)
     }
 
     static func edit(
-        in text: String,
+        in string: NSString,
         selectedRange: NSRange,
         replacementText: String
     ) -> Edit? {
         switch replacementText {
-        case "\n": newlineEdit(in: text, selectedRange: selectedRange)
-        case " ": spaceEdit(in: text, selectedRange: selectedRange)
+        case "\n": newlineEdit(in: string, selectedRange: selectedRange)
+        case "": backspaceEdit(in: string, selectedRange: selectedRange)
+        case " ": spaceEdit(in: string, selectedRange: selectedRange)
         default: nil
         }
     }
 
     static func pendingShortcutEdit(
-        in text: String,
+        in string: NSString,
         selectedRange: NSRange,
         replacementText: String
     ) -> Edit? {
         guard selectedRange.length == 0,
               shortcutMarkers.contains(replacementText),
-              let line = LineContext(in: text as NSString, selectedRange: selectedRange) else {
+              let line = LineContext(in: string, selectedRange: selectedRange) else {
             return nil
         }
 
@@ -80,9 +109,9 @@ enum OrgEditing {
         )
     }
 
-    private static func newlineEdit(in text: String, selectedRange: NSRange) -> Edit? {
+    private static func newlineEdit(in string: NSString, selectedRange: NSRange) -> Edit? {
         guard selectedRange.length == 0,
-              let line = LineContext(in: text as NSString, selectedRange: selectedRange),
+              let line = LineContext(in: string, selectedRange: selectedRange),
               let prefix = prefix(in: line.text) else {
             return nil
         }
@@ -91,7 +120,7 @@ enum OrgEditing {
         if line.text == prefix.matchedText, selectedRange.location == line.contentEnd {
             if prefix.isList,
                let previousIndentation = previousNestingIndentation(
-                   in: text,
+                   in: string,
                    before: line.range.location,
                    currentIndentation: prefix.indentation
                ) {
@@ -130,9 +159,42 @@ enum OrgEditing {
         )
     }
 
-    private static func spaceEdit(in text: String, selectedRange: NSRange) -> Edit? {
+    /// Backspace at the point where a line's own text begins takes the whole prefix
+    /// with it, instead of nibbling the marker into something malformed: the text
+    /// joins the end of the item above, or — with no item above — stays on its line
+    /// and loses just its marker.
+    private static func backspaceEdit(in string: NSString, selectedRange: NSRange) -> Edit? {
+        let caret = NSMaxRange(selectedRange)
+        guard selectedRange.length == 1,
+              let (line, prefix) = prefixEndingAtCaret(in: string, caret: caret) else {
+            return nil
+        }
+
+        // One deletion with two possible left edges: the marker on its own, or the
+        // line break as well when there is an item above for the text to land on.
+        let start = previousItemEnd(in: string, before: line.range.location)
+            ?? line.range.location + prefix.indentation.utf16.count
+        return Edit(
+            range: NSRange(location: start, length: caret - start),
+            replacement: "",
+            selectedRange: NSRange(location: start, length: 0)
+        )
+    }
+
+    /// Where the line above `lineStart` ends, when that line carries a prefix of its
+    /// own. A plain paragraph, a blank line, or the top of the document is nothing to
+    /// join, so the caller keeps the text on its own line.
+    private static func previousItemEnd(in string: NSString, before lineStart: Int) -> Int? {
+        guard lineStart > 0 else { return nil }
+
+        let previousLine = lineRange(in: string, containing: lineStart - 1)
+        guard prefix(in: string.substring(with: previousLine)) != nil else { return nil }
+        return NSMaxRange(previousLine)
+    }
+
+    private static func spaceEdit(in string: NSString, selectedRange: NSRange) -> Edit? {
         guard selectedRange.length == 0,
-              let line = LineContext(in: text as NSString, selectedRange: selectedRange) else {
+              let line = LineContext(in: string, selectedRange: selectedRange) else {
             return nil
         }
 
@@ -382,13 +444,12 @@ enum OrgEditing {
     }
 
     private static func previousNestingIndentation(
-        in text: String,
+        in string: NSString,
         before lineStart: Int,
         currentIndentation: String
     ) -> String? {
         guard !currentIndentation.isEmpty, lineStart > 0 else { return nil }
 
-        let string = text as NSString
         var cursor = lineStart
         while cursor > 0 {
             let lineRange = lineRange(in: string, containing: cursor - 1)

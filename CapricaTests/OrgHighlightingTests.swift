@@ -124,7 +124,8 @@ final class OrgHighlightingTests: XCTestCase {
 
     /// A text view's TextKit 2 stack, assembled directly so layout can be driven, with
     /// the same delegate the controller installs.
-    private final class Stack: NSObject, NSTextContentStorageDelegate {
+    @MainActor
+    private final class Stack: NSObject, @preconcurrency NSTextContentStorageDelegate {
         let contentStorage = NSTextContentStorage()
         let layoutManager = NSTextLayoutManager()
         private(set) var builtParagraphs = 0
@@ -154,20 +155,18 @@ final class OrgHighlightingTests: XCTestCase {
             styledParagraphs = 0
         }
 
-        nonisolated func textContentStorage(
+        func textContentStorage(
             _ textContentStorage: NSTextContentStorage,
             textParagraphWith range: NSRange
         ) -> NSTextParagraph? {
-            MainActor.assumeIsolated {
-                builtParagraphs += 1
-                guard styled,
-                      let textStorage = textContentStorage.textStorage,
-                      let paragraph = OrgHighlighter.styledParagraph(for: range, in: textStorage) else {
-                    return nil
-                }
-                styledParagraphs += 1
-                return paragraph
+            builtParagraphs += 1
+            guard styled,
+                  let textStorage = textContentStorage.textStorage,
+                  let paragraph = OrgHighlighter.styledParagraph(for: range, in: textStorage) else {
+                return nil
             }
+            styledParagraphs += 1
+            return paragraph
         }
 
         func fragment(atUTF16Offset offset: Int) -> NSTextLayoutFragment? {
