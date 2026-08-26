@@ -99,11 +99,27 @@ final class OrgEditingTests: XCTestCase {
     }
 
     func testBackspaceAtItemStartJoinsTheItemAbove() throws {
+        // A checkbox and a nesting level still belong to the list their bullet names.
         let cases = [
             ("- Parent\n- |Item", "- Parent|Item"),
-            ("- Parent\n  + [X] |Task", "- Parent|Task"),
-            ("* Heading\n- |Item", "* Heading|Item"),
+            ("- Parent\n  - [X] |Task", "- Parent|Task"),
+            ("* Heading\n** |Subheading", "* Heading|Subheading"),
             ("- Parent\n- |", "- Parent|")
+        ]
+
+        for (markedText, expected) in cases {
+            XCTAssertEqual(try backspacing(markedText), expected, "text: \(markedText)")
+        }
+    }
+
+    func testBackspaceDoesNotJoinAnItemBuiltFromADifferentMarker() throws {
+        // A line above from another list is no more joinable than a paragraph, so the
+        // text stays put and only loses its marker.
+        let cases = [
+            ("* Heading\n- |Item", "* Heading\n|Item"),
+            ("- Parent\n+ |Item", "- Parent\n|Item"),
+            ("+ Parent\n  - [ ] |Task", "+ Parent\n  |Task"),
+            ("- Item\n* |Heading", "- Item\n|Heading")
         ]
 
         for (markedText, expected) in cases {
@@ -203,12 +219,19 @@ final class OrgEditingTests: XCTestCase {
     }
 
     func testMarkerReplacementAndNestingAreMechanicalEdits() throws {
+        // A repeated marker nests; any other one — a heading star included — replaces
+        // the marker standing there.
         let cases = [
             ("- +", "+ "),
             ("+ -", "- "),
             ("- -", "  - "),
             ("- x", "- [ ] "),
-            ("+ [ ] x", "  + [ ] ")
+            ("+ [ ] x", "  + [ ] "),
+            ("- *", "* "),
+            ("- [X] *", "* "),
+            ("* -", "- "),
+            ("** +", "+ "),
+            ("* x", "- [ ] ")
         ]
 
         for (text, expected) in cases {
@@ -238,8 +261,10 @@ final class OrgEditingTests: XCTestCase {
         }
     }
 
-    func testStarShortcutOnlyAppliesToAnEmptyHeadingPrefix() {
-        for text in ["* Heading *", "- *", "  - [ ] *", "  * *", "* -", "* x"] {
+    func testMarkerShortcutsNeedAnEmptyPrefixWithSomewhereToGo() {
+        // A line with text of its own is left alone, and an indented line has no
+        // heading to become — a heading only exists flush with the left margin.
+        for text in ["* Heading *", "- Item +", "  - *", "  - [ ] *", "  * *", "\t- *"] {
             XCTAssertNil(
                 OrgEditing.edit(
                     in: text as NSString,

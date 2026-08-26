@@ -161,8 +161,8 @@ enum OrgEditing {
 
     /// Backspace at the point where a line's own text begins takes the whole prefix
     /// with it, instead of nibbling the marker into something malformed: the text
-    /// joins the end of the item above, or — with no item above — stays on its line
-    /// and loses just its marker.
+    /// joins the end of the item above, or — with nothing above to join — stays on
+    /// its line and loses just its marker.
     private static func backspaceEdit(in string: NSString, selectedRange: NSRange) -> Edit? {
         let caret = NSMaxRange(selectedRange)
         guard selectedRange.length == 1,
@@ -172,7 +172,7 @@ enum OrgEditing {
 
         // One deletion with two possible left edges: the marker on its own, or the
         // line break as well when there is an item above for the text to land on.
-        let start = previousItemEnd(in: string, before: line.range.location)
+        let start = previousItemEnd(in: string, before: line.range.location, matching: prefix)
             ?? line.range.location + prefix.indentation.utf16.count
         return Edit(
             range: NSRange(location: start, length: caret - start),
@@ -181,14 +181,22 @@ enum OrgEditing {
         )
     }
 
-    /// Where the line above `lineStart` ends, when that line carries a prefix of its
-    /// own. A plain paragraph, a blank line, or the top of the document is nothing to
-    /// join, so the caller keeps the text on its own line.
-    private static func previousItemEnd(in string: NSString, before lineStart: Int) -> Int? {
+    /// Where the line above `lineStart` ends, when that line carries a prefix from the
+    /// same family as `prefix`. A plain paragraph, a blank line, the top of the
+    /// document, or an item built from a different marker is nothing to join, so the
+    /// caller keeps the text on its own line.
+    private static func previousItemEnd(
+        in string: NSString,
+        before lineStart: Int,
+        matching prefix: Prefix
+    ) -> Int? {
         guard lineStart > 0 else { return nil }
 
         let previousLine = lineRange(in: string, containing: lineStart - 1)
-        guard prefix(in: string.substring(with: previousLine)) != nil else { return nil }
+        guard let previous = OrgEditing.prefix(in: string.substring(with: previousLine)),
+              previous.markerCharacter == prefix.markerCharacter else {
+            return nil
+        }
         return NSMaxRange(previousLine)
     }
 
@@ -280,6 +288,15 @@ enum OrgEditing {
         let kind: Kind
 
         var matchedText: String { indentation + marker }
+        /// The character the marker is built from: the bullet of a list item, the star
+        /// of a heading. Prefixes sharing it belong to the same family, whether or not
+        /// they carry a checkbox or sit at the same nesting level.
+        var markerCharacter: String {
+            switch kind {
+            case .heading: OrgEditing.headingShortcutMarker
+            case let .bullet(bullet), let .checkbox(bullet): bullet
+            }
+        }
         var isList: Bool {
             switch kind {
             case .heading: false
@@ -297,27 +314,27 @@ enum OrgEditing {
         /// nothing else — produces: repeating a marker goes one level deeper, any other
         /// marker swaps this one out. `nil` when the shortcut means nothing here.
         func shortcutReplacement(for shortcut: String) -> String? {
-            switch kind {
-            case .heading:
-                guard shortcut == OrgEditing.headingShortcutMarker else { return nil }
-                return indentation + OrgEditing.headingShortcutMarker + marker
-            case .bullet, .checkbox:
-                guard OrgEditing.listShortcutMarkers.contains(shortcut) else { return nil }
-                if repeats(shortcut: shortcut) {
-                    return indentation + "  " + marker
-                }
-                let swappedMarker = OrgEditing.isCheckboxTrigger(shortcut)
-                    ? OrgEditing.checkboxMarker(bullet: "-")
-                    : shortcut + " "
-                return indentation + swappedMarker
+            if repeats(shortcut: shortcut) { return deepened }
+            guard let marker = OrgEditing.marker(opening: shortcut, at: indentation) else {
+                return nil
             }
+            return indentation + marker
         }
 
         private func repeats(shortcut: String) -> Bool {
             switch kind {
-            case .heading: false
+            case .heading: shortcut == OrgEditing.headingShortcutMarker
             case let .bullet(bullet): shortcut == bullet
             case .checkbox: OrgEditing.isCheckboxTrigger(shortcut)
+            }
+        }
+
+        /// This prefix one level down: a heading gains a star, a list item gains an
+        /// indentation step.
+        private var deepened: String {
+            switch kind {
+            case .heading: indentation + OrgEditing.headingShortcutMarker + marker
+            case .bullet, .checkbox: indentation + "  " + marker
             }
         }
     }
@@ -406,6 +423,16 @@ enum OrgEditing {
 
     private static func isHorizontalWhitespace(_ character: Character) -> Bool {
         character == " " || character == "\t"
+    }
+
+    /// The marker `shortcut` opens a fresh line with, at `indentation`. Headings only
+    /// exist flush with the left margin, so an indented line has no heading to become.
+    private static func marker(opening shortcut: String, at indentation: String) -> String? {
+        if shortcut == headingShortcutMarker {
+            return indentation.isEmpty ? headingShortcutMarker + " " : nil
+        }
+        guard listShortcutMarkers.contains(shortcut) else { return nil }
+        return isCheckboxTrigger(shortcut) ? checkboxMarker(bullet: "-") : shortcut + " "
     }
 
     private static func isCheckboxTrigger(_ text: String) -> Bool {
