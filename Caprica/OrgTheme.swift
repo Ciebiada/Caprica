@@ -38,6 +38,35 @@ enum OrgTheme {
 
     private static var cachedHeadingFont: (category: UIContentSizeCategory, font: UIFont)?
 
+    /// Source blocks use the body text's Dynamic Type size, but keep the fixed-width
+    /// face Org uses to distinguish code from prose.
+    static var sourceFont: UIFont {
+        let category = UITraitCollection.current.preferredContentSizeCategory
+        if let cachedSourceFont, cachedSourceFont.category == category {
+            return cachedSourceFont.font
+        }
+
+        let body = UIFont.preferredFont(forTextStyle: .body)
+        let font = UIFont.monospacedSystemFont(ofSize: body.pointSize, weight: .regular)
+        cachedSourceFont = (category, font)
+        return font
+    }
+
+    private static var cachedSourceFont: (category: UIContentSizeCategory, font: UIFont)?
+
+    /// The source body starts two fixed-width spaces in from its delimiters. This is
+    /// presentation-only; no spaces are inserted into the Org document.
+    static var sourceIndent: CGFloat {
+        ("  " as NSString).size(withAttributes: [.font: sourceFont]).width
+    }
+
+    /// UIKit has no invisible-glyph attribute that also removes a glyph's advance.
+    /// A nearly zero-sized font gives Org Modern's hidden marker treatment while the
+    /// original characters remain in the text storage for editing, copying and save.
+    static let hiddenMarkerFont = UIFont.systemFont(ofSize: 0.01)
+
+    static let blockDelimiterColor = UIColor.secondaryLabel
+
     /// Heading colours by depth. Org cycles its eight heading faces for deeper
     /// levels, and so does `color(forHeadingLevel:)`.
     private static let headingColors: [UIColor] = [

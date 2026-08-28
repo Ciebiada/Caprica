@@ -53,6 +53,165 @@ final class OrgHighlightingTests: XCTestCase {
         XCTAssertNil(keywordColour("* Nothing here\n"))
     }
 
+    func testSourceBlockHidesDelimiterPrefixesAndStylesItsBody() throws {
+        let text = "#+begin_src swift\nlet value = 1\n#+end_src\n" as NSString
+        let lines = paragraphRanges(in: text)
+        let cache = OrgBlockParser.Cache()
+
+        for line in [lines[0], lines[2]] {
+            let styles = OrgHighlighter.styles(
+                forParagraph: line,
+                in: text,
+                blockStateCache: cache
+            )
+            let hidden = try XCTUnwrap(styles.last)
+            XCTAssertEqual(
+                (text.substring(with: line) as NSString).substring(with: hidden.range).lowercased(),
+                line == lines[0] ? "#+begin_" : "#+end_"
+            )
+            XCTAssertEqual((hidden.attributes[.foregroundColor] as? UIColor), .clear)
+            XCTAssertLessThan((hidden.attributes[.font] as? UIFont)?.pointSize ?? 1, 0.1)
+        }
+
+        let bodyStyles = OrgHighlighter.styles(
+            forParagraph: lines[1],
+            in: text,
+            blockStateCache: cache
+        )
+        let body = try XCTUnwrap(bodyStyles.first)
+        let font = try XCTUnwrap(body.attributes[.font] as? UIFont)
+        let paragraph = try XCTUnwrap(body.attributes[.paragraphStyle] as? NSParagraphStyle)
+        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace))
+        XCTAssertGreaterThan(paragraph.firstLineHeadIndent, 0)
+        XCTAssertEqual(paragraph.headIndent, paragraph.firstLineHeadIndent)
+    }
+
+    func testQuoteBlockHidesDelimiterPrefixesButLeavesBodyUnindented() throws {
+        let text = "  #+BEGIN_QUOTE\nA quoted line.\n  #+END_QUOTE\n" as NSString
+        let lines = paragraphRanges(in: text)
+        let cache = OrgBlockParser.Cache()
+
+        XCTAssertFalse(OrgHighlighter.styles(
+            forParagraph: lines[0], in: text, blockStateCache: cache
+        ).isEmpty)
+        XCTAssertTrue(OrgHighlighter.styles(
+            forParagraph: lines[1], in: text, blockStateCache: cache
+        ).isEmpty)
+        XCTAssertFalse(OrgHighlighter.styles(
+            forParagraph: lines[2], in: text, blockStateCache: cache
+        ).isEmpty)
+    }
+
+    func testOnlyMatchingEndDelimiterClosesASourceBlock() throws {
+        let text = "#+begin_src\n* code, not a heading\n#+end_quote\n* still code\n#+end_src\n* Heading\n" as NSString
+        let lines = paragraphRanges(in: text)
+        let cache = OrgBlockParser.Cache()
+
+        for index in [1, 2, 3] {
+            let style = try XCTUnwrap(
+                OrgHighlighter.styles(
+                    forParagraph: lines[index],
+                    in: text,
+                    blockStateCache: cache
+                ).first
+            )
+            XCTAssertNotNil(style.attributes[.font] as? UIFont, "line \(index) was not source")
+        }
+        XCTAssertEqual(
+            OrgHighlighter.styles(
+                forParagraph: lines[5],
+                in: text,
+                blockStateCache: cache
+            ).first?.range,
+            NSRange(location: 0, length: 9)
+        )
+    }
+
+    func testBlockStateCacheScansLargeDocumentLinearly() {
+        let text = (["#+begin_src", "code", "#+end_src"]
+            + (1...1000).map { "paragraph \($0)" })
+            .joined(separator: "\n") as NSString
+        let lines = paragraphRanges(in: text)
+        let cache = OrgBlockParser.Cache()
+
+        for line in lines {
+            _ = OrgHighlighter.styles(
+                forParagraph: line,
+                in: text,
+                blockStateCache: cache
+            )
+        }
+
+        XCTAssertLessThanOrEqual(cache.scannedParagraphs, lines.count)
+        let scansAfterFirstPass = cache.scannedParagraphs
+        for line in lines.reversed() {
+            _ = OrgHighlighter.styles(
+                forParagraph: line,
+                in: text,
+                blockStateCache: cache
+            )
+        }
+        XCTAssertEqual(cache.scannedParagraphs, scansAfterFirstPass)
+    }
+
+    func testBlockStateCacheInvalidatesAfterDelimiterEdit() throws {
+        let text = NSMutableString(string: "#+begin_src\n* code\n#+end_src\n")
+        let cache = OrgBlockParser.Cache()
+        var lines = paragraphRanges(in: text)
+
+        let sourceStyle = try XCTUnwrap(OrgHighlighter.styles(
+            forParagraph: lines[1],
+            in: text,
+            blockStateCache: cache
+        ).first)
+        XCTAssertTrue(
+            (sourceStyle.attributes[.font] as? UIFont)?
+                .fontDescriptor.symbolicTraits.contains(.traitMonoSpace) == true
+        )
+
+        let editRange = NSRange(location: 2, length: 1)
+        cache.invalidate(from: OrgBlockParser.editImpact(
+            in: text,
+            replacing: editRange,
+            with: ""
+        ).paragraphStart)
+        text.deleteCharacters(in: editRange)
+        lines = paragraphRanges(in: text)
+
+        let headingStyle = try XCTUnwrap(OrgHighlighter.styles(
+            forParagraph: lines[1],
+            in: text,
+            blockStateCache: cache
+        ).first)
+        XCTAssertEqual(
+            headingStyle.attributes[.foregroundColor] as? UIColor,
+            OrgTheme.color(forHeadingLevel: 1)
+        )
+    }
+
+    func testCompletingAndRemovingDelimiterInvalidatesFollowingParagraphs() {
+        let incomplete = "#+begin_sr\ncode\n" as NSString
+        let completedDelimiter = OrgBlockParser.editImpact(
+            in: incomplete,
+            replacing: NSRange(location: 10, length: 0),
+            with: "c"
+        )
+        XCTAssertEqual(completedDelimiter.paragraphStart, 0)
+        XCTAssertTrue(completedDelimiter.delimitersChanged)
+
+        let complete = "#+begin_src\ncode\n#+end_src\nafter\n" as NSString
+        XCTAssertTrue(OrgBlockParser.editImpact(
+            in: complete,
+            replacing: NSRange(location: 2, length: 1),
+            with: ""
+        ).delimitersChanged)
+        XCTAssertFalse(OrgBlockParser.editImpact(
+            in: complete,
+            replacing: NSRange(location: 13, length: 0),
+            with: "x"
+        ).delimitersChanged)
+    }
+
     // MARK: - Layout behaviour
 
     func testStylingIsBuiltForAFractionOfALargeDocument() {
@@ -122,6 +281,17 @@ final class OrgHighlightingTests: XCTestCase {
 
     // MARK: - Harness
 
+    private func paragraphRanges(in string: NSString) -> [NSRange] {
+        var ranges: [NSRange] = []
+        var location = 0
+        while location < string.length {
+            let range = string.lineRange(for: NSRange(location: location, length: 0))
+            ranges.append(range)
+            location = NSMaxRange(range)
+        }
+        return ranges
+    }
+
     /// A text view's TextKit 2 stack, assembled directly so layout can be driven, with
     /// the same delegate the controller installs.
     @MainActor
@@ -130,6 +300,7 @@ final class OrgHighlightingTests: XCTestCase {
         let layoutManager = NSTextLayoutManager()
         private(set) var builtParagraphs = 0
         private(set) var styledParagraphs = 0
+        private let blockStateCache = OrgBlockParser.Cache()
 
         private let styled: Bool
 
@@ -162,7 +333,11 @@ final class OrgHighlightingTests: XCTestCase {
             builtParagraphs += 1
             guard styled,
                   let textStorage = textContentStorage.textStorage,
-                  let paragraph = OrgHighlighter.styledParagraph(for: range, in: textStorage) else {
+                  let paragraph = OrgHighlighter.styledParagraph(
+                    for: range,
+                    in: textStorage,
+                    blockStateCache: blockStateCache
+                  ) else {
                 return nil
             }
             styledParagraphs += 1

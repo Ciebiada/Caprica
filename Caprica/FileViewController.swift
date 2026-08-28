@@ -33,10 +33,22 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         case failed
     }
 
+    /// What `init.org` will eventually configure. Setting it takes effect on the next
+    /// keystroke; the keyboard trait is brought back in line straight away, since
+    /// nothing else would revisit it until the caret next moves.
+    var features: OrgFeatures = .default {
+        didSet {
+            guard features != oldValue else { return }
+            updateAutocapitalization()
+        }
+    }
+
     private let file: FolderFileStore.FileItem
     private(set) var document: OrgDocument?
     private var state: State = .loading
     private var pendingShortcut: PendingShortcut?
+    private var pendingBlockInvalidationStart: Int?
+    private let blockStateCache = OrgBlockParser.Cache()
     private var textChangedWhileLoading = false
 
     let textView: UITextView = {
@@ -155,6 +167,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         // of waiting for UIDocument's asynchronous open completion.
         textView.isEditable = file.isEmpty
         textView.text = nil
+        blockStateCache.reset()
         setNeedsUpdateContentUnavailableConfiguration()
 
         let document = OrgDocument(fileURL: file.url)
@@ -236,10 +249,16 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private func updateAutocapitalization() {
         guard textView.isFirstResponder else { return }
 
-        let capitalization: UITextAutocapitalizationType = OrgEditing.caretFollowsPrefix(
-            in: textView.textStorage.mutableString,
-            selectedRange: textView.selectedRange
-        ) ? .words : .sentences
+        let capitalization: UITextAutocapitalizationType
+        if features.autocapitalization {
+            let followsPrefix = OrgEditing.caretFollowsPrefix(
+                in: textView.textStorage.mutableString,
+                selectedRange: textView.selectedRange
+            )
+            capitalization = followsPrefix ? .words : .sentences
+        } else {
+            capitalization = .none
+        }
         guard textView.autocapitalizationType != capitalization else { return }
         textView.autocapitalizationType = capitalization
         textView.reloadInputViews()
@@ -250,6 +269,8 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         shouldChangeTextIn range: NSRange,
         replacementText text: String
     ) -> Bool {
+        prepareBlockInvalidation(replacing: range, with: text)
+
         guard textView.markedTextRange == nil else { return true }
 
         let pendingShortcut = self.pendingShortcut
@@ -258,7 +279,8 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         guard OrgEditing.handlesReplacement(
             text,
             replacementRange: range,
-            selectedRange: textView.selectedRange
+            selectedRange: textView.selectedRange,
+            features: features
         ) else { return true }
 
         // The storage's own string, so looking for an edit costs no copy of the
@@ -267,7 +289,8 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         if let edit = OrgEditing.edit(
             in: string,
             selectedRange: range,
-            replacementText: text
+            replacementText: text,
+            features: features
         ) {
             if text == " ", let pendingShortcut, pendingShortcut.expectedSelection == range {
                 // Fold the shortcut character's own undo into this edit's, so one undo
@@ -283,7 +306,8 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         if let edit = OrgEditing.pendingShortcutEdit(
             in: string,
             selectedRange: range,
-            replacementText: text
+            replacementText: text,
+            features: features
         ) {
             self.pendingShortcut = PendingShortcut(
                 insertedRange: edit.insertedRange,
@@ -315,6 +339,8 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     /// would raise an out-of-bounds exception against the new storage.
     private func discardEditHistory() {
         pendingShortcut = nil
+        pendingBlockInvalidationStart = nil
+        blockStateCache.reset()
         textView.undoManager?.removeAllActions()
     }
 
@@ -323,18 +349,27 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textParagraphWith range: NSRange
     ) -> NSTextParagraph? {
         guard let textStorage = textContentStorage.textStorage else { return nil }
-        return OrgHighlighter.styledParagraph(for: range, in: textStorage)
+        return OrgHighlighter.styledParagraph(
+            for: range,
+            in: textStorage,
+            blockStateCache: blockStateCache
+        )
     }
 
     /// Discards paragraphs built under different traits, so they are rebuilt with the
-    /// current heading fonts and colours.
+    /// current heading and source fonts and colours.
     private func invalidateHighlighting() {
+        invalidateHighlighting(from: 0)
+    }
+
+    private func invalidateHighlighting(from location: Int) {
         guard let contentStorage else { return }
         let textStorage = textView.textStorage
+        let start = min(location, textStorage.length)
         contentStorage.performEditingTransaction {
             textStorage.edited(
                 .editedAttributes,
-                range: NSRange(location: 0, length: textStorage.length),
+                range: NSRange(location: start, length: textStorage.length - start),
                 changeInLength: 0
             )
         }
@@ -345,6 +380,10 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     private func recordTextChange() {
+        if let pendingBlockInvalidationStart {
+            self.pendingBlockInvalidationStart = nil
+            invalidateHighlighting(from: pendingBlockInvalidationStart)
+        }
         if state == .loading {
             textChangedWhileLoading = true
             return
@@ -357,6 +396,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         _ edit: OrgEditing.Edit,
         additionalUndoEdits: [OrgEditing.Edit] = []
     ) -> EditUndoTransaction {
+        prepareBlockInvalidation(replacing: edit.range, with: edit.replacement)
         let transaction = EditUndoTransaction(
             edits: [inverse(for: edit)] + additionalUndoEdits
         )
@@ -385,6 +425,19 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.selectedRange = edit.selectedRange
         recordTextChange()
         return transaction
+    }
+
+    private func prepareBlockInvalidation(replacing range: NSRange, with replacement: String) {
+        let string = textView.textStorage.mutableString
+        let impact = OrgBlockParser.editImpact(
+            in: string,
+            replacing: range,
+            with: replacement
+        )
+        pendingBlockInvalidationStart = impact.delimitersChanged
+            ? impact.paragraphStart
+            : nil
+        blockStateCache.invalidate(from: impact.paragraphStart)
     }
 
     private func inverse(for edit: OrgEditing.Edit) -> OrgEditing.Edit {

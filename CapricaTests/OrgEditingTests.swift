@@ -189,6 +189,161 @@ final class OrgEditingTests: XCTestCase {
         }
     }
 
+    func testDisabledPrefixShortcutsLeaveEveryStructuralEditToUIKit() {
+        var features = OrgFeatures.default
+        features.prefixShortcuts = false
+
+        // Return continuing a list, Backspace taking a prefix, and a marker nesting
+        // or replacing another all go quiet.
+        let cases: [(String, NSRange, String)] = [
+            ("- Item", caret(atEndOf: "- Item"), "\n"),
+            ("- ", NSRange(location: 1, length: 1), ""),
+            ("- -", caret(atEndOf: "- -"), " "),
+            ("* *", caret(atEndOf: "* *"), " "),
+            ("- ", caret(atEndOf: "- "), "+")
+        ]
+
+        for (text, range, replacement) in cases {
+            XCTAssertNil(
+                OrgEditing.edit(
+                    in: text as NSString,
+                    selectedRange: range,
+                    replacementText: replacement,
+                    features: features
+                ),
+                "text: \(text), replacement: \(replacement.debugDescription)"
+            )
+            XCTAssertNil(
+                OrgEditing.pendingShortcutEdit(
+                    in: text as NSString,
+                    selectedRange: range,
+                    replacementText: replacement,
+                    features: features
+                ),
+                "text: \(text), replacement: \(replacement.debugDescription)"
+            )
+        }
+
+        // Return and Backspace stop being offered to the editor at all. A space is
+        // still worth a look while the checkbox trigger is live.
+        let caret = caret(atEndOf: "- Item")
+        for replacement in ["\n", "+", "*"] {
+            XCTAssertFalse(
+                OrgEditing.handlesReplacement(
+                    replacement,
+                    replacementRange: caret,
+                    selectedRange: caret,
+                    features: features
+                ),
+                replacement.debugDescription
+            )
+        }
+        let deletion = NSRange(location: 1, length: 1)
+        XCTAssertFalse(OrgEditing.handlesReplacement(
+            "",
+            replacementRange: deletion,
+            selectedRange: NSRange(location: NSMaxRange(deletion), length: 0),
+            features: features
+        ))
+    }
+
+    func testDisabledPrefixShortcutsKeepTheCheckboxTrigger() throws {
+        var features = OrgFeatures.default
+        features.prefixShortcuts = false
+        let text = "x"
+        let range = caret(atEndOf: text)
+
+        XCTAssertTrue(OrgEditing.handlesReplacement(
+            " ",
+            replacementRange: range,
+            selectedRange: range,
+            features: features
+        ))
+        let edit = try XCTUnwrap(OrgEditing.edit(
+            in: text as NSString,
+            selectedRange: range,
+            replacementText: " ",
+            features: features
+        ))
+
+        XCTAssertEqual(applying(edit, to: text), "- [ ] ")
+    }
+
+    func testDisabledCheckboxShortcutLeavesTheXLiteral() {
+        var features = OrgFeatures.default
+        features.checkboxShortcut = false
+
+        for text in ["x", "- x", "+ [ ] x"] {
+            let range = caret(atEndOf: text)
+            XCTAssertNil(
+                OrgEditing.edit(
+                    in: text as NSString,
+                    selectedRange: range,
+                    replacementText: " ",
+                    features: features
+                ),
+                "text: \(text)"
+            )
+            XCTAssertNil(
+                OrgEditing.pendingShortcutEdit(
+                    in: text as NSString,
+                    selectedRange: range,
+                    replacementText: "x",
+                    features: features
+                ),
+                "text: \(text)"
+            )
+        }
+    }
+
+    func testDisabledCheckboxShortcutKeepsTheOtherMarkers() throws {
+        var features = OrgFeatures.default
+        features.checkboxShortcut = false
+        let text = "- +"
+        let edit = try XCTUnwrap(OrgEditing.edit(
+            in: text as NSString,
+            selectedRange: caret(atEndOf: text),
+            replacementText: " ",
+            features: features
+        ))
+
+        XCTAssertEqual(applying(edit, to: text), "+ ")
+        // A checkbox already in the document is still continued; the flag governs
+        // typing one, not reading one.
+        XCTAssertEqual(
+            applying(try returnEdit(atEndOf: "- [X] Done"), to: "- [X] Done"),
+            "- [X] Done\n- [ ] "
+        )
+    }
+
+    func testAutocapitalizationSettingControlsTheWholeKeyboardTrait() throws {
+        let (controller, textView, _) = try makeEditor(initialText: "- ")
+        // The trait is only kept honest while the text view is first responder, which
+        // it can only become on screen.
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        window.addSubview(textView)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        XCTAssertTrue(textView.becomeFirstResponder())
+
+        controller.textViewDidChangeSelection(textView)
+        XCTAssertEqual(textView.autocapitalizationType, .words)
+
+        var features = OrgFeatures.default
+        features.autocapitalization = false
+        controller.features = features
+
+        XCTAssertEqual(textView.autocapitalizationType, .none)
+
+        textView.text = "A sentence. "
+        textView.selectedRange = caret(atEndOf: textView.text)
+        controller.textViewDidChangeSelection(textView)
+        XCTAssertEqual(textView.autocapitalizationType, .none)
+
+        controller.features = .default
+        XCTAssertEqual(textView.autocapitalizationType, .sentences)
+    }
+
     func testAppliedEditsCarryTheDocumentsTypingAttributes() throws {
         // An insertion into empty storage has nothing to inherit attributes from, so
         // this is where an unattributed edit shows up: invisible text and a caret

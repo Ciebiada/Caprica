@@ -5,12 +5,7 @@
 
 import UIKit
 
-/// Turns a single line of Org text into the attributes that line should render with.
-///
-/// Every rule here is decided by the line alone, which is what lets the text view
-/// style one paragraph at a time instead of rescanning the document on each keypress.
-/// Constructs that span lines — `#+BEGIN_SRC` blocks, drawers — will need the state
-/// entering the line threaded in as a second parameter.
+/// Turns parsed Org paragraphs into the attributes TextKit should render with.
 @MainActor
 enum OrgHighlighter {
     struct Style {
@@ -18,18 +13,18 @@ enum OrgHighlighter {
         let attributes: [NSAttributedString.Key: Any]
     }
 
-    /// Builds the paragraph TextKit should lay out for `range`, or nil to let it use
-    /// the text storage's own attributes when the line needs no styling.
-    ///
-    /// Styling is delivered here rather than written into the text storage, so it
-    /// stays out of undo and out of anything the reader copies. It has to be here
-    /// rather than in `NSTextLayoutManager`'s rendering attributes, which reach
-    /// drawing but not layout metrics: text styled that way is measured in the
-    /// document's own font and lays out at the wrong size.
-    static func styledParagraph(for range: NSRange, in textStorage: NSTextStorage) -> NSTextParagraph? {
-        // Read the line as plain characters first. Most paragraphs style nothing, and
-        // this way they never pay for a copy of their attribute runs.
-        let styles = styles(inLine: textStorage.mutableString.substring(with: range))
+    /// Styling is substituted at layout time so it stays out of undo, copying and the
+    /// plain-text document while still affecting TextKit's font metrics.
+    static func styledParagraph(
+        for range: NSRange,
+        in textStorage: NSTextStorage,
+        blockStateCache: OrgBlockParser.Cache
+    ) -> NSTextParagraph? {
+        let styles = styles(
+            forParagraph: range,
+            in: textStorage.mutableString,
+            blockStateCache: blockStateCache
+        )
         guard !styles.isEmpty else { return nil }
 
         let styled = NSMutableAttributedString(
@@ -42,6 +37,28 @@ enum OrgHighlighter {
     }
 
     static func styles(inLine line: String) -> [Style] {
+        headingStyles(inLine: line)
+    }
+
+    static func styles(
+        forParagraph range: NSRange,
+        in string: NSString,
+        blockStateCache: OrgBlockParser.Cache
+    ) -> [Style] {
+        let line = string.substring(with: range)
+        switch OrgBlockParser.paragraph(for: range, in: string, cache: blockStateCache) {
+        case .ordinary:
+            return headingStyles(inLine: line)
+        case let .delimiter(prefixRange):
+            return delimiterStyles(inLine: line, prefixRange: prefixRange)
+        case .sourceBody:
+            return sourceStyles(inLine: line)
+        case .quoteBody:
+            return []
+        }
+    }
+
+    private static func headingStyles(inLine line: String) -> [Style] {
         let nsLine = line as NSString
         guard let match = headingExpression.firstMatch(
             in: line,
@@ -69,14 +86,46 @@ enum OrgHighlighter {
                 attributes: [.foregroundColor: isDone ? OrgTheme.doneColor : OrgTheme.todoColor]
             ))
         }
-
         return styles
     }
 
+    private static func delimiterStyles(inLine line: String, prefixRange: NSRange) -> [Style] {
+        let nsLine = line as NSString
+        var contentLength = nsLine.length
+        while contentLength > 0, [10, 13].contains(nsLine.character(at: contentLength - 1)) {
+            contentLength -= 1
+        }
+
+        return [
+            Style(
+                range: NSRange(location: 0, length: contentLength),
+                attributes: [.foregroundColor: OrgTheme.blockDelimiterColor]
+            ),
+            Style(
+                range: prefixRange,
+                attributes: [
+                    .font: OrgTheme.hiddenMarkerFont,
+                    .foregroundColor: UIColor.clear
+                ]
+            )
+        ]
+    }
+
+    private static func sourceStyles(inLine line: String) -> [Style] {
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.firstLineHeadIndent = OrgTheme.sourceIndent
+        paragraphStyle.headIndent = OrgTheme.sourceIndent
+        return [Style(
+            range: NSRange(location: 0, length: (line as NSString).length),
+            attributes: [
+                .font: OrgTheme.sourceFont,
+                .paragraphStyle: paragraphStyle
+            ]
+        )]
+    }
+
     /// A headline: leading stars, then whitespace or the end of the line, optionally
-    /// followed by a task keyword. The lookahead is what stops `*bold*` and a headline
-    /// titled `TODOs` from matching. `.` never matches a line terminator, so the match
-    /// stops short of the paragraph's line break rather than having to trim it.
+    /// followed by a task keyword. `.` stops before the paragraph's line break.
     private static let headingExpression = try! NSRegularExpression(
         pattern: #"(?m)^(\*+)(?=[\t ]|$)(?:[\t ]+(TODO|DONE)(?=[\t ]|$))?.*"#
     )

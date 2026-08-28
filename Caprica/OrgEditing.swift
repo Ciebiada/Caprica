@@ -17,11 +17,28 @@ enum OrgEditing {
         }
     }
 
-    private static let listShortcutMarkers: Set<String> = ["-", "+", "x", "X"]
+    private static let bulletShortcutMarkers: Set<String> = ["-", "+"]
+    private static let checkboxShortcutMarkers: Set<String> = ["x", "X"]
     private static let headingShortcutMarker = "*"
-    private static let shortcutMarkers = listShortcutMarkers.union([headingShortcutMarker])
+    private static let listShortcutMarkers = bulletShortcutMarkers
+        .union(checkboxShortcutMarkers)
     private static let bulletCharacters: Set<Character> = ["-", "+"]
     private static let checkboxStates: Set<Character> = [" ", "x", "X", "-"]
+
+    /// The characters that build a prefix when typed before a space. Withholding one
+    /// here is all it takes to retire it: every path that treats a character as a
+    /// marker passes through this set first.
+    private static func shortcutMarkers(with features: OrgFeatures) -> Set<String> {
+        var markers: Set<String> = []
+        if features.prefixShortcuts {
+            markers.formUnion(bulletShortcutMarkers)
+            markers.insert(headingShortcutMarker)
+        }
+        if features.checkboxShortcut {
+            markers.formUnion(checkboxShortcutMarkers)
+        }
+        return markers
+    }
 
     /// Whether a replacement can produce a mechanical edit at all, so callers can skip
     /// the work of looking for one on every other keystroke.
@@ -35,13 +52,18 @@ enum OrgEditing {
     static func handlesReplacement(
         _ text: String,
         replacementRange: NSRange,
-        selectedRange: NSRange
+        selectedRange: NSRange,
+        features: OrgFeatures = .default
     ) -> Bool {
+        let markers = shortcutMarkers(with: features)
         guard !text.isEmpty else {
-            return replacementRange.length == 1
+            return features.prefixShortcuts
+                && replacementRange.length == 1
                 && selectedRange == NSRange(location: NSMaxRange(replacementRange), length: 0)
         }
-        return text == "\n" || text == " " || shortcutMarkers.contains(text)
+        if text == "\n" { return features.prefixShortcuts }
+        if text == " " { return !markers.isEmpty }
+        return markers.contains(text)
     }
 
     /// Whether the caret sits right after a complete line prefix, at the point where
@@ -71,12 +93,13 @@ enum OrgEditing {
     static func edit(
         in string: NSString,
         selectedRange: NSRange,
-        replacementText: String
+        replacementText: String,
+        features: OrgFeatures = .default
     ) -> Edit? {
         switch replacementText {
-        case "\n": newlineEdit(in: string, selectedRange: selectedRange)
-        case "": backspaceEdit(in: string, selectedRange: selectedRange)
-        case " ": spaceEdit(in: string, selectedRange: selectedRange)
+        case "\n": newlineEdit(in: string, selectedRange: selectedRange, features: features)
+        case "": backspaceEdit(in: string, selectedRange: selectedRange, features: features)
+        case " ": spaceEdit(in: string, selectedRange: selectedRange, features: features)
         default: nil
         }
     }
@@ -84,10 +107,11 @@ enum OrgEditing {
     static func pendingShortcutEdit(
         in string: NSString,
         selectedRange: NSRange,
-        replacementText: String
+        replacementText: String,
+        features: OrgFeatures = .default
     ) -> Edit? {
         guard selectedRange.length == 0,
-              shortcutMarkers.contains(replacementText),
+              shortcutMarkers(with: features).contains(replacementText),
               let line = LineContext(in: string, selectedRange: selectedRange) else {
             return nil
         }
@@ -109,8 +133,13 @@ enum OrgEditing {
         )
     }
 
-    private static func newlineEdit(in string: NSString, selectedRange: NSRange) -> Edit? {
-        guard selectedRange.length == 0,
+    private static func newlineEdit(
+        in string: NSString,
+        selectedRange: NSRange,
+        features: OrgFeatures
+    ) -> Edit? {
+        guard features.prefixShortcuts,
+              selectedRange.length == 0,
               let line = LineContext(in: string, selectedRange: selectedRange),
               let prefix = prefix(in: line.text) else {
             return nil
@@ -163,9 +192,14 @@ enum OrgEditing {
     /// with it, instead of nibbling the marker into something malformed: the text
     /// joins the end of the item above, or — with nothing above to join — stays on
     /// its line and loses just its marker.
-    private static func backspaceEdit(in string: NSString, selectedRange: NSRange) -> Edit? {
+    private static func backspaceEdit(
+        in string: NSString,
+        selectedRange: NSRange,
+        features: OrgFeatures
+    ) -> Edit? {
         let caret = NSMaxRange(selectedRange)
-        guard selectedRange.length == 1,
+        guard features.prefixShortcuts,
+              selectedRange.length == 1,
               let (line, prefix) = prefixEndingAtCaret(in: string, caret: caret) else {
             return nil
         }
@@ -200,13 +234,17 @@ enum OrgEditing {
         return NSMaxRange(previousLine)
     }
 
-    private static func spaceEdit(in string: NSString, selectedRange: NSRange) -> Edit? {
+    private static func spaceEdit(
+        in string: NSString,
+        selectedRange: NSRange,
+        features: OrgFeatures
+    ) -> Edit? {
         guard selectedRange.length == 0,
               let line = LineContext(in: string, selectedRange: selectedRange) else {
             return nil
         }
 
-        if isCheckboxTrigger(line.contentBeforeCursor) {
+        if features.checkboxShortcut, isCheckboxTrigger(line.contentBeforeCursor) {
             let checkbox = checkboxMarker(bullet: "-")
             return Edit(
                 range: NSRange(location: selectedRange.location - 1, length: 1),
@@ -219,7 +257,7 @@ enum OrgEditing {
         }
 
         let typedMarker = String(line.textBeforeCursor.suffix(1))
-        guard shortcutMarkers.contains(typedMarker) else { return nil }
+        guard shortcutMarkers(with: features).contains(typedMarker) else { return nil }
 
         let textBeforeTypedMarker = String(line.textBeforeCursor.dropLast())
         guard let prefix = prefix(in: textBeforeTypedMarker),
