@@ -53,6 +53,30 @@ final class OrgHighlightingTests: XCTestCase {
         XCTAssertNil(keywordColour("* Nothing here\n"))
     }
 
+    func testOnlyCheckboxMarkerUsesMonospacedFont() throws {
+        let cases = [
+            ("- [ ] Open task\n", "[ ]"),
+            ("  + [X] Done task\n", "[X]"),
+            ("- [ ]\n", "[ ]")
+        ]
+        for (line, expectedMarker) in cases {
+            let marker = try XCTUnwrap(
+                OrgHighlighter.styles(inLine: line).first { $0.attributes[.font] != nil }
+            )
+            XCTAssertEqual((line as NSString).substring(with: marker.range), expectedMarker)
+            XCTAssertTrue(
+                (marker.attributes[.font] as? UIFont)?
+                    .fontDescriptor.symbolicTraits.contains(.traitMonoSpace) == true
+            )
+        }
+    }
+
+    func testCheckboxLookalikesAreNotStyled() {
+        for line in ["[ ] Not a list\n", "Text [X] inline\n", "- [X]touching text\n"] {
+            XCTAssertTrue(OrgHighlighter.styles(inLine: line).isEmpty)
+        }
+    }
+
     func testSourceBlockHidesDelimiterPrefixesAndStylesItsBody() throws {
         let text = "#+begin_src swift\nlet value = 1\n#+end_src\n" as NSString
         let lines = paragraphRanges(in: text)

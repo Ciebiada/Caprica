@@ -73,6 +73,51 @@ enum OrgEditing {
             && prefixEndingAtCaret(in: text, caret: selectedRange.location) != nil
     }
 
+    /// The three-character checkbox marker on a line, excluding its bullet and
+    /// surrounding whitespace. Kept here so rendering and tap handling agree with
+    /// the syntax used by the editor's mechanical list edits.
+    static func checkboxMarkerRange(inLine line: String) -> NSRange? {
+        let contentEnd = line.firstIndex { $0 == "\r" || $0 == "\n" } ?? line.endIndex
+        let lineContent = String(line[..<contentEnd])
+        guard let prefix = prefix(in: lineContent),
+              case .checkbox = prefix.kind,
+              let bracket = prefix.matchedText.firstIndex(of: "[") else {
+            return nil
+        }
+        return NSRange(
+            location: prefix.matchedText[..<bracket].utf16.count,
+            length: 3
+        )
+    }
+
+    /// Finds the checkbox marker containing a UTF-16 document offset.
+    static func checkboxMarkerRange(
+        in string: NSString,
+        containing location: Int
+    ) -> NSRange? {
+        guard location >= 0, location < string.length else { return nil }
+        let lineRange = lineRange(in: string, containing: location)
+        guard let localRange = checkboxMarkerRange(inLine: string.substring(with: lineRange)) else {
+            return nil
+        }
+        let documentRange = NSRange(
+            location: lineRange.location + localRange.location,
+            length: localRange.length
+        )
+        return NSLocationInRange(location, documentRange) ? documentRange : nil
+    }
+
+    /// Produces the single-character edit for tapping an empty or non-empty checkbox.
+    static func checkboxToggleEdit(
+        in string: NSString,
+        markerRange: NSRange,
+        selectedRange: NSRange
+    ) -> Edit {
+        let stateRange = NSRange(location: markerRange.location + 1, length: 1)
+        let replacement = string.substring(with: stateRange) == " " ? "X" : " "
+        return Edit(range: stateRange, replacement: replacement, selectedRange: selectedRange)
+    }
+
     /// The line and prefix at `caret`, when the caret sits at the point where the
     /// line's own text begins.
     private static func prefixEndingAtCaret(

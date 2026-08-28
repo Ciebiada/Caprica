@@ -4,6 +4,46 @@ import UIKit
 
 @MainActor
 final class OrgEditingTests: XCTestCase {
+    func testCheckboxMarkerRangeCoversOnlyTheThreeCharacterCell() {
+        let cases: [(String, NSRange?)] = [
+            ("- [ ] Open", NSRange(location: 2, length: 3)),
+            ("  + [X] Done", NSRange(location: 4, length: 3)),
+            ("\t- [x] Done", NSRange(location: 3, length: 3)),
+            ("- [-] Partial", NSRange(location: 2, length: 3)),
+            ("- [ ]\r\n", NSRange(location: 2, length: 3)),
+            ("Text [ ] inline", nil),
+            ("- [X]touching", nil)
+        ]
+
+        for (line, expected) in cases {
+            XCTAssertEqual(OrgEditing.checkboxMarkerRange(inLine: line), expected, line)
+        }
+    }
+
+    func testTappingCheckboxStateTogglesItAndPreservesSelection() throws {
+        let selection = NSRange(location: 10, length: 0)
+        let cases = [
+            ("- [ ] Open", 2, "- [X] Open"),
+            ("- [X] Done", 4, "- [ ] Done"),
+            ("- [x] Done", 3, "- [ ] Done"),
+            ("- [-] Partial", 2, "- [ ] Partial")
+        ]
+
+        for (text, location, expected) in cases {
+            let markerRange = try XCTUnwrap(OrgEditing.checkboxMarkerRange(
+                in: text as NSString,
+                containing: location
+            ))
+            let edit = OrgEditing.checkboxToggleEdit(
+                in: text as NSString,
+                markerRange: markerRange,
+                selectedRange: selection
+            )
+            XCTAssertEqual(applying(edit, to: text), expected)
+            XCTAssertEqual(edit.selectedRange, selection)
+        }
+    }
+
     func testReturnContinuesSupportedMarkersAndIndentation() throws {
         let cases = [
             ("* Heading", "* "),

@@ -37,7 +37,7 @@ enum OrgHighlighter {
     }
 
     static func styles(inLine line: String) -> [Style] {
-        headingStyles(inLine: line)
+        ordinaryStyles(inLine: line)
     }
 
     static func styles(
@@ -48,7 +48,7 @@ enum OrgHighlighter {
         let line = string.substring(with: range)
         switch OrgBlockParser.paragraph(for: range, in: string, cache: blockStateCache) {
         case .ordinary:
-            return headingStyles(inLine: line)
+            return ordinaryStyles(inLine: line)
         case let .delimiter(prefixRange):
             return delimiterStyles(inLine: line, prefixRange: prefixRange)
         case .sourceBody:
@@ -56,6 +56,17 @@ enum OrgHighlighter {
         case .quoteBody:
             return []
         }
+    }
+
+    private static func ordinaryStyles(inLine line: String) -> [Style] {
+        var styles = headingStyles(inLine: line)
+        if let markerRange = OrgEditing.checkboxMarkerRange(inLine: line) {
+            styles.append(Style(
+                range: markerRange,
+                attributes: [.font: OrgTheme.sourceFont]
+            ))
+        }
+        return styles
     }
 
     private static func headingStyles(inLine line: String) -> [Style] {

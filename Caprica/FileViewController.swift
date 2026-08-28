@@ -7,7 +7,8 @@ import UIKit
 
 @MainActor
 final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumentDelegate,
-                                @preconcurrency NSTextContentStorageDelegate {
+                                @preconcurrency NSTextContentStorageDelegate,
+                                UIGestureRecognizerDelegate {
     /// The edits that undo one applied edit, newest first. A reference type so it can
     /// serve as the undo manager's target.
     private final class EditUndoTransaction {
@@ -51,6 +52,11 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private let blockStateCache = OrgBlockParser.Cache()
     private var textChangedWhileLoading = false
 
+    private lazy var checkboxTapGestureRecognizer = UITapGestureRecognizer(
+        target: self,
+        action: #selector(didTapCheckbox(_:))
+    )
+
     let textView: UITextView = {
         let textView = UITextView(usingTextLayoutManager: true)
         textView.isEditable = false
@@ -93,6 +99,17 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         title = file.name
         navigationItem.largeTitleDisplayMode = .never
         textView.delegate = self
+        checkboxTapGestureRecognizer.delegate = self
+        let textTapGestureRecognizers = (textView.gestureRecognizers ?? []).compactMap {
+            $0 as? UITapGestureRecognizer
+        }
+        textView.addGestureRecognizer(checkboxTapGestureRecognizer)
+        // A checkbox tap is an edit of its state, not a request to place the insertion
+        // point. Give it first refusal; on every other point the delegate rejects it
+        // immediately and the text view's normal tap handling proceeds unchanged.
+        for textTapGestureRecognizer in textTapGestureRecognizers {
+            textTapGestureRecognizer.require(toFail: checkboxTapGestureRecognizer)
+        }
         registerForTraitChanges([
             UITraitPreferredContentSizeCategory.self,
             UITraitUserInterfaceStyle.self
@@ -239,6 +256,57 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     /// where the keyboard's shift state is kept honest.
     func textViewDidChangeSelection(_ textView: UITextView) {
         updateAutocapitalization()
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldReceive touch: UITouch
+    ) -> Bool {
+        checkboxMarkerRange(at: touch.location(in: textView)) != nil
+    }
+
+    @objc private func didTapCheckbox(_ gestureRecognizer: UITapGestureRecognizer) {
+        guard let markerRange = checkboxMarkerRange(at: gestureRecognizer.location(in: textView)) else {
+            return
+        }
+        pendingShortcut = nil
+        apply(OrgEditing.checkboxToggleEdit(
+            in: textView.textStorage.mutableString,
+            markerRange: markerRange,
+            selectedRange: textView.selectedRange
+        ))
+    }
+
+    /// Maps a visible marker's rendered rectangle back to its plain-text range. The
+    /// closest character alone is not enough: TextKit also returns one for taps in
+    /// the empty space after a short line.
+    private func checkboxMarkerRange(at point: CGPoint) -> NSRange? {
+        guard let position = textView.closestPosition(to: point) else { return nil }
+        let offset = textView.offset(from: textView.beginningOfDocument, to: position)
+        let string = textView.textStorage.mutableString
+
+        for candidate in [offset, offset - 1] where candidate >= 0 {
+            guard let markerRange = OrgEditing.checkboxMarkerRange(
+                in: string,
+                containing: candidate
+            ), let textRange = textRange(for: markerRange) else {
+                continue
+            }
+            if textView.firstRect(for: textRange).contains(point) {
+                return markerRange
+            }
+        }
+        return nil
+    }
+
+    private func textRange(for range: NSRange) -> UITextRange? {
+        guard let start = textView.position(
+            from: textView.beginningOfDocument,
+            offset: range.location
+        ), let end = textView.position(from: start, offset: range.length) else {
+            return nil
+        }
+        return textView.textRange(from: start, to: end)
     }
 
     /// The keyboard reads the characters before the caret to decide whether to shift,
