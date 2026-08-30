@@ -65,6 +65,19 @@ enum OrgTheme {
     /// original characters remain in the text storage for editing, copying and save.
     static let hiddenMarkerFont = UIFont.systemFont(ofSize: 0.01)
 
+    /// Folded paragraphs remain in TextKit so editing, copying, and saving continue
+    /// to address the original Org text. Near-zero metrics make them disappear from
+    /// layout without introducing a second, lossy document representation.
+    static let foldedContentParagraphStyle: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = 0.01
+        style.maximumLineHeight = 0.01
+        style.lineSpacing = 0
+        style.paragraphSpacing = 0
+        style.paragraphSpacingBefore = 0
+        return style
+    }()
+
     static let blockDelimiterColor = UIColor.secondaryLabel
 
     /// Heading colours by depth. Org cycles its eight heading faces for deeper

@@ -51,11 +51,18 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private var pendingBlockInvalidationStart: Int?
     private let blockStateCache = OrgBlockParser.Cache()
     private var textChangedWhileLoading = false
+    private let foldState = OrgFolding.State()
+    private var lastFoldPresentationWidth: CGFloat?
 
     private lazy var checkboxTapGestureRecognizer = UITapGestureRecognizer(
         target: self,
         action: #selector(didTapCheckbox(_:))
     )
+    private lazy var foldTapGestureRecognizer = UITapGestureRecognizer(
+        target: self,
+        action: #selector(didTapFold(_:))
+    )
+    private let foldOverlayView = FoldOverlayView()
 
     let textView: UITextView = {
         let textView = UITextView(usingTextLayoutManager: true)
@@ -83,6 +90,10 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         containerView.backgroundColor = .systemBackground
         textView.translatesAutoresizingMaskIntoConstraints = false
         containerView.addSubview(textView)
+        // Keep fold markers in the scroll view's content coordinates. A sibling
+        // constrained to the keyboard guide gets its own animated resize and can
+        // visibly drift away from the text during keyboard transitions.
+        textView.addSubview(foldOverlayView)
 
         NSLayoutConstraint.activate([
             textView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
@@ -100,27 +111,42 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         navigationItem.largeTitleDisplayMode = .never
         textView.delegate = self
         checkboxTapGestureRecognizer.delegate = self
+        foldTapGestureRecognizer.delegate = self
         let textTapGestureRecognizers = (textView.gestureRecognizers ?? []).compactMap {
             $0 as? UITapGestureRecognizer
         }
         textView.addGestureRecognizer(checkboxTapGestureRecognizer)
-        // A checkbox tap is an edit of its state, not a request to place the insertion
-        // point. Give it first refusal; on every other point the delegate rejects it
-        // immediately and the text view's normal tap handling proceeds unchanged.
+        textView.addGestureRecognizer(foldTapGestureRecognizer)
+        // Checkbox and fold taps are actions, not requests to place the insertion
+        // point. Give them first refusal; everywhere else their delegates reject the
+        // touch immediately and the text view's normal tap handling is unchanged.
         for textTapGestureRecognizer in textTapGestureRecognizers {
             textTapGestureRecognizer.require(toFail: checkboxTapGestureRecognizer)
+            textTapGestureRecognizer.require(toFail: foldTapGestureRecognizer)
         }
         registerForTraitChanges([
             UITraitPreferredContentSizeCategory.self,
             UITraitUserInterfaceStyle.self
         ]) { (controller: FileViewController, _) in
             controller.invalidateHighlighting()
+            controller.lastFoldPresentationWidth = nil
+            controller.view.setNeedsLayout()
         }
         // TextKit 2 asks its content storage delegate to build a paragraph only when
         // it is about to lay that paragraph out, so styling costs what is on screen
         // rather than what is in the document, and typing needs no styling pass.
         contentStorage?.delegate = self
         loadFile()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // Keyboard transitions change only the viewport height and run this method
+        // on every animation frame. Text geometry changes only with width, so do not
+        // rebuild the overlay for those height-only layout passes.
+        guard lastFoldPresentationWidth != textView.bounds.width else { return }
+        lastFoldPresentationWidth = textView.bounds.width
+        updateFoldPresentation()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -183,8 +209,8 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         // Let it participate in first-responder setup before the push starts instead
         // of waiting for UIDocument's asynchronous open completion.
         textView.isEditable = file.isEmpty
+        resetPresentationState()
         textView.text = nil
-        blockStateCache.reset()
         setNeedsUpdateContentUnavailableConfiguration()
 
         let document = OrgDocument(fileURL: file.url)
@@ -245,6 +271,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     func textViewDidChange(_ textView: UITextView) {
+        refreshFoldingAfterTextChange()
         recordTextChange()
     }
 
@@ -252,9 +279,19 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         updateAutocapitalization()
     }
 
-    /// Every caret move lands here, including the ones `apply(_:)` makes, so this is
-    /// where the keyboard's shift state is kept honest.
+    /// Every caret move lands here, including hardware-keyboard navigation and the
+    /// ones `apply(_:)` makes. Keep it out of invisible folds and keep the keyboard's
+    /// shift state honest.
     func textViewDidChangeSelection(_ textView: UITextView) {
+        let adjustedSelection = foldState.selectionOutsideCollapsedContent(
+            textView.selectedRange,
+            in: textView.textStorage.mutableString,
+            blockStateCache: blockStateCache
+        )
+        if adjustedSelection != textView.selectedRange {
+            textView.selectedRange = adjustedSelection
+            return
+        }
         updateAutocapitalization()
     }
 
@@ -262,7 +299,14 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         _ gestureRecognizer: UIGestureRecognizer,
         shouldReceive touch: UITouch
     ) -> Bool {
-        checkboxMarkerRange(at: touch.location(in: textView)) != nil
+        let point = touch.location(in: textView)
+        if gestureRecognizer === checkboxTapGestureRecognizer {
+            return checkboxMarkerRange(at: point) != nil
+        }
+        if gestureRecognizer === foldTapGestureRecognizer {
+            return foldHeading(at: point) != nil
+        }
+        return true
     }
 
     @objc private func didTapCheckbox(_ gestureRecognizer: UITapGestureRecognizer) {
@@ -275,6 +319,51 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             markerRange: markerRange,
             selectedRange: textView.selectedRange
         ))
+    }
+
+    @objc private func didTapFold(_ gestureRecognizer: UITapGestureRecognizer) {
+        guard let heading = foldHeading(
+            at: gestureRecognizer.location(in: textView)
+        ) else {
+            return
+        }
+
+        toggleFold(heading)
+    }
+
+    private func toggleFold(_ heading: OrgFolding.Heading) {
+        if foldState.isCollapsed(heading) {
+            foldState.expand(heading)
+        } else {
+            let adjustedSelection = OrgFolding.selectionAfterFolding(
+                textView.selectedRange,
+                heading: heading
+            )
+            if adjustedSelection != textView.selectedRange {
+                textView.selectedRange = adjustedSelection
+            }
+            foldState.collapse(heading)
+        }
+        _ = foldState.refresh(
+            in: textView.textStorage.mutableString,
+            blockStateCache: blockStateCache
+        )
+        invalidateHighlighting(in: heading.contentRange)
+        textView.textLayoutManager?.ensureLayout(for: textView.bounds)
+        updateFoldPresentation()
+    }
+
+    private func toggleFold(at location: Int) -> Bool {
+        guard !foldState.isHidden(location),
+              let heading = foldState.heading(
+                  at: location,
+                  in: textView.textStorage.mutableString,
+                  blockStateCache: blockStateCache
+              ) else {
+            return false
+        }
+        toggleFold(heading)
+        return true
     }
 
     /// Maps a visible marker's rendered rectangle back to its plain-text range. The
@@ -297,6 +386,175 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             }
         }
         return nil
+    }
+
+    /// Expanded headings fold only from the invisible leading gutter. A folded
+    /// heading gets first refusal across its visible headline and ellipsis as well,
+    /// so the first tap reveals its subtree instead of moving the insertion point.
+    private func foldHeading(at point: CGPoint) -> OrgFolding.Heading? {
+        let string = textView.textStorage.mutableString
+        for heading in foldState.visibleCollapsedHeadings(
+            in: string,
+            blockStateCache: blockStateCache
+        ) where foldedHeading(heading, contains: point) {
+            return heading
+        }
+
+        guard let position = textView.closestPosition(to: point) else { return nil }
+        let offset = textView.offset(from: textView.beginningOfDocument, to: position)
+        guard offset >= 0, offset < string.length else { return nil }
+
+        let lineRange = string.lineRange(
+            for: NSRange(location: offset, length: 0)
+        )
+        guard !foldState.isHidden(lineRange.location),
+              let heading = foldState.heading(
+                  at: lineRange,
+                  in: string,
+                  blockStateCache: blockStateCache
+              ),
+              !foldState.isCollapsed(heading),
+              let markerTextRange = textRange(for: heading.markerRange) else {
+            return nil
+        }
+
+        let markerRect = textView.firstRect(for: markerTextRange)
+        guard markerRect.minY <= point.y,
+              point.y <= markerRect.maxY,
+              point.x <= markerRect.maxX else {
+            return nil
+        }
+        return heading
+    }
+
+    private func foldedHeading(
+        _ heading: OrgFolding.Heading,
+        contains point: CGPoint
+    ) -> Bool {
+        if let markerTextRange = textRange(for: heading.markerRange) {
+            let markerRect = textView.firstRect(for: markerTextRange)
+            if markerRect.minY <= point.y,
+               point.y <= markerRect.maxY,
+               point.x <= markerRect.maxX {
+                return true
+            }
+        }
+
+        if headlineRects(for: heading).contains(where: { $0.contains(point) }) {
+            return true
+        }
+        return foldMarkerGeometry(for: heading)?.hitRect.contains(point) == true
+    }
+
+    private func headlineRects(for heading: OrgFolding.Heading) -> [CGRect] {
+        guard let textRange = textRange(for: heading.headlineRange) else {
+            return []
+        }
+        return textView.selectionRects(for: textRange)
+            .map(\.rect)
+            .filter { !$0.isEmpty && $0.width > 0 }
+    }
+
+    private func foldAccessibilityLabel(
+        for heading: OrgFolding.Heading,
+        in string: NSString
+    ) -> String {
+        let titleStart = NSMaxRange(heading.markerRange)
+        let title = string.substring(with: NSRange(
+            location: titleStart,
+            length: NSMaxRange(heading.headlineRange) - titleStart
+        )).trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? "Heading" : title
+    }
+
+    private func foldAccessibilityAction(
+        for heading: OrgFolding.Heading,
+        in string: NSString,
+        isCollapsed: Bool
+    ) -> UIAccessibilityCustomAction {
+        let label = foldAccessibilityLabel(for: heading, in: string)
+        let actionName = isCollapsed
+            ? "Expand \(label), collapsed"
+            : "Collapse \(label), expanded"
+        return UIAccessibilityCustomAction(name: actionName) { [weak self] _ in
+            guard self?.toggleFold(at: heading.lineRange.location) == true else {
+                return false
+            }
+            UIAccessibility.post(
+                notification: .announcement,
+                argument: isCollapsed ? "Expanded" : "Collapsed"
+            )
+            return true
+        }
+    }
+
+    private func foldMarkerGeometry(
+        for heading: OrgFolding.Heading
+    ) -> (origin: CGPoint, hitRect: CGRect)? {
+        guard let end = textView.position(
+                  from: textView.beginningOfDocument,
+                  offset: NSMaxRange(heading.headlineRange)
+              ) else {
+            return nil
+        }
+
+        let caretRect = textView.caretRect(for: end)
+        let size = ("..." as NSString).size(withAttributes: [
+            .font: OrgTheme.headingFont
+        ])
+        let origin = CGPoint(
+            x: caretRect.minX,
+            y: caretRect.midY - size.height / 2
+        )
+        return (
+            origin: textView.convert(origin, to: foldOverlayView),
+            hitRect: CGRect(origin: origin, size: size).union(caretRect)
+        )
+    }
+
+    private func refreshFoldingAfterTextChange() {
+        if let changedRange = foldState.refresh(
+            in: textView.textStorage.mutableString,
+            blockStateCache: blockStateCache
+        ) {
+            invalidateHighlighting(in: changedRange)
+        }
+        updateFoldPresentation()
+    }
+
+    private func updateFoldPresentation() {
+        guard isViewLoaded, textView.bounds.height > 0 else { return }
+        let overlaySize = CGSize(
+            width: max(textView.bounds.width, textView.contentSize.width),
+            height: max(textView.bounds.height, textView.contentSize.height)
+        )
+        if foldOverlayView.frame != CGRect(origin: .zero, size: overlaySize) {
+            UIView.performWithoutAnimation {
+                foldOverlayView.frame = CGRect(origin: .zero, size: overlaySize)
+            }
+        }
+
+        let string = textView.textStorage.mutableString
+        var markerOrigins: [CGPoint] = []
+        var accessibilityActions: [UIAccessibilityCustomAction] = []
+        for heading in foldState.visibleFoldableHeadings(
+            in: string,
+            blockStateCache: blockStateCache
+        ) {
+            let isCollapsed = foldState.isCollapsed(heading)
+            if isCollapsed, let geometry = foldMarkerGeometry(for: heading) {
+                markerOrigins.append(geometry.origin)
+            }
+            accessibilityActions.append(
+                foldAccessibilityAction(
+                    for: heading,
+                    in: string,
+                    isCollapsed: isCollapsed
+                )
+            )
+        }
+        foldOverlayView.markerOrigins = markerOrigins
+        textView.accessibilityCustomActions = accessibilityActions
     }
 
     private func textRange(for range: NSRange) -> UITextRange? {
@@ -337,9 +595,20 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         shouldChangeTextIn range: NSRange,
         replacementText text: String
     ) -> Bool {
-        prepareBlockInvalidation(replacing: range, with: text)
+        let adjustedRange = foldState.selectionOutsideCollapsedContent(
+            range,
+            in: textView.textStorage.mutableString,
+            blockStateCache: blockStateCache
+        )
+        guard adjustedRange == range else {
+            textView.selectedRange = adjustedRange
+            return false
+        }
 
-        guard textView.markedTextRange == nil else { return true }
+        guard textView.markedTextRange == nil else {
+            prepareTextChange(replacing: range, with: text)
+            return true
+        }
 
         let pendingShortcut = self.pendingShortcut
         self.pendingShortcut = nil
@@ -349,7 +618,10 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             replacementRange: range,
             selectedRange: textView.selectedRange,
             features: features
-        ) else { return true }
+        ) else {
+            prepareTextChange(replacing: range, with: text)
+            return true
+        }
 
         // The storage's own string, so looking for an edit costs no copy of the
         // document.
@@ -364,7 +636,10 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
                 // Fold the shortcut character's own undo into this edit's, so one undo
                 // takes the reader back to the literal text they typed.
                 textView.undoManager?.removeAllActions(withTarget: pendingShortcut.transaction)
-                apply(edit, additionalUndoEdits: pendingShortcut.transaction.edits)
+                apply(
+                    edit,
+                    additionalUndoEdits: pendingShortcut.transaction.edits
+                )
             } else {
                 apply(edit)
             }
@@ -384,6 +659,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             return false
         }
 
+        prepareTextChange(replacing: range, with: text)
         return true
     }
 
@@ -391,6 +667,9 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         guard self.document === document, state == .loaded else { return }
 
         let selectedRange = textView.selectedRange
+        // Selection callbacks can run synchronously while the storage is replaced.
+        // Do not let fold ranges from the previous document inspect the new string.
+        resetPresentationState()
         document.text = text
         textView.text = text
         let textLength = textView.textStorage.length
@@ -408,8 +687,16 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private func discardEditHistory() {
         pendingShortcut = nil
         pendingBlockInvalidationStart = nil
-        blockStateCache.reset()
         textView.undoManager?.removeAllActions()
+        lastFoldPresentationWidth = nil
+        view.setNeedsLayout()
+    }
+
+    private func resetPresentationState() {
+        blockStateCache.reset()
+        foldState.reset()
+        foldOverlayView.markerOrigins = []
+        textView.accessibilityCustomActions = []
     }
 
     func textContentStorage(
@@ -420,7 +707,8 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         return OrgHighlighter.styledParagraph(
             for: range,
             in: textStorage,
-            blockStateCache: blockStateCache
+            blockStateCache: blockStateCache,
+            isFoldedContent: foldState.isHidden(range.location)
         )
     }
 
@@ -438,6 +726,23 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             textStorage.edited(
                 .editedAttributes,
                 range: NSRange(location: start, length: textStorage.length - start),
+                changeInLength: 0
+            )
+        }
+    }
+
+    private func invalidateHighlighting(in range: NSRange) {
+        guard let contentStorage, range.length > 0 else { return }
+        let textStorage = textView.textStorage
+        let validRange = NSIntersectionRange(
+            range,
+            NSRange(location: 0, length: textStorage.length)
+        )
+        guard validRange.length > 0 else { return }
+        contentStorage.performEditingTransaction {
+            textStorage.edited(
+                .editedAttributes,
+                range: validRange,
                 changeInLength: 0
             )
         }
@@ -464,7 +769,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         _ edit: OrgEditing.Edit,
         additionalUndoEdits: [OrgEditing.Edit] = []
     ) -> EditUndoTransaction {
-        prepareBlockInvalidation(replacing: edit.range, with: edit.replacement)
+        prepareTextChange(replacing: edit.range, with: edit.replacement)
         let transaction = EditUndoTransaction(
             edits: [inverse(for: edit)] + additionalUndoEdits
         )
@@ -491,11 +796,13 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             )
         )
         textView.selectedRange = edit.selectedRange
+        refreshFoldingAfterTextChange()
         recordTextChange()
         return transaction
     }
 
-    private func prepareBlockInvalidation(replacing range: NSRange, with replacement: String) {
+    private func prepareTextChange(replacing range: NSRange, with replacement: String) {
+        foldState.prepareForEdit(replacing: range, with: replacement)
         let string = textView.textStorage.mutableString
         let impact = OrgBlockParser.editImpact(
             in: string,

@@ -18,12 +18,14 @@ enum OrgHighlighter {
     static func styledParagraph(
         for range: NSRange,
         in textStorage: NSTextStorage,
-        blockStateCache: OrgBlockParser.Cache
+        blockStateCache: OrgBlockParser.Cache,
+        isFoldedContent: Bool = false
     ) -> NSTextParagraph? {
         let styles = styles(
             forParagraph: range,
             in: textStorage.mutableString,
-            blockStateCache: blockStateCache
+            blockStateCache: blockStateCache,
+            isFoldedContent: isFoldedContent
         )
         guard !styles.isEmpty else { return nil }
 
@@ -43,8 +45,20 @@ enum OrgHighlighter {
     static func styles(
         forParagraph range: NSRange,
         in string: NSString,
-        blockStateCache: OrgBlockParser.Cache
+        blockStateCache: OrgBlockParser.Cache,
+        isFoldedContent: Bool = false
     ) -> [Style] {
+        if isFoldedContent {
+            return [Style(
+                range: NSRange(location: 0, length: range.length),
+                attributes: [
+                    .font: OrgTheme.hiddenMarkerFont,
+                    .foregroundColor: UIColor.clear,
+                    .paragraphStyle: OrgTheme.foldedContentParagraphStyle
+                ]
+            )]
+        }
+
         let line = string.substring(with: range)
         switch OrgBlockParser.paragraph(for: range, in: string, cache: blockStateCache) {
         case .ordinary:
