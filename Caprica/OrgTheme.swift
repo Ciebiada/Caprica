@@ -54,6 +54,67 @@ enum OrgTheme {
 
     private static var cachedSourceFont: (category: UIContentSizeCategory, font: UIFont)?
 
+    static var boldFont: UIFont {
+        cachedEmphasisFont(trait: .traitBold, cache: &cachedBoldFont)
+    }
+
+    private static var cachedBoldFont: (category: UIContentSizeCategory, font: UIFont)?
+
+    static var italicFont: UIFont {
+        cachedEmphasisFont(trait: .traitItalic, cache: &cachedItalicFont)
+    }
+
+    private static var cachedItalicFont: (category: UIContentSizeCategory, font: UIFont)?
+
+    static var boldItalicFont: UIFont {
+        cachedEmphasisFont(
+            trait: [.traitBold, .traitItalic],
+            cache: &cachedBoldItalicFont
+        )
+    }
+
+    private static var cachedBoldItalicFont: (
+        category: UIContentSizeCategory,
+        font: UIFont
+    )?
+
+    static var headingItalicFont: UIFont {
+        let category = UITraitCollection.current.preferredContentSizeCategory
+        if let cachedHeadingItalicFont, cachedHeadingItalicFont.category == category {
+            return cachedHeadingItalicFont.font
+        }
+
+        let descriptor = headingFont.fontDescriptor.withSymbolicTraits(
+            headingFont.fontDescriptor.symbolicTraits.union(.traitItalic)
+        ) ?? headingFont.fontDescriptor
+        let font = UIFont(descriptor: descriptor, size: headingFont.pointSize)
+        cachedHeadingItalicFont = (category, font)
+        return font
+    }
+
+    private static var cachedHeadingItalicFont: (
+        category: UIContentSizeCategory,
+        font: UIFont
+    )?
+
+    private static func cachedEmphasisFont(
+        trait: UIFontDescriptor.SymbolicTraits,
+        cache: inout (category: UIContentSizeCategory, font: UIFont)?
+    ) -> UIFont {
+        let category = UITraitCollection.current.preferredContentSizeCategory
+        if let cache, cache.category == category {
+            return cache.font
+        }
+
+        let body = UIFont.preferredFont(forTextStyle: .body)
+        let descriptor = body.fontDescriptor.withSymbolicTraits(
+            body.fontDescriptor.symbolicTraits.union(trait)
+        ) ?? body.fontDescriptor
+        let font = UIFont(descriptor: descriptor, size: body.pointSize)
+        cache = (category, font)
+        return font
+    }
+
     /// The source body starts two fixed-width spaces in from its delimiters. This is
     /// presentation-only; no spaces are inserted into the Org document.
     static var sourceIndent: CGFloat {

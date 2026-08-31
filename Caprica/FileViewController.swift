@@ -34,13 +34,16 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         case failed
     }
 
-    /// What `init.org` will eventually configure. Setting it takes effect on the next
-    /// keystroke; the keyboard trait is brought back in line straight away, since
-    /// nothing else would revisit it until the caret next moves.
+    /// What `init.org` will eventually configure. Presentation and keyboard settings
+    /// take effect immediately; editing behaviours apply on the next keystroke.
     var features: OrgFeatures = .default {
         didSet {
             guard features != oldValue else { return }
             updateAutocapitalization()
+            if features.hideEmphasisMarkers != oldValue.hideEmphasisMarkers {
+                invalidateHighlighting()
+                refreshFoldPresentationAfterEmphasisChange()
+            }
         }
     }
 
@@ -53,6 +56,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private var textChangedWhileLoading = false
     private let foldState = OrgFolding.State()
     private var lastFoldPresentationWidth: CGFloat?
+    private var highlightingSelection: NSRange?
 
     private lazy var checkboxTapGestureRecognizer = UITapGestureRecognizer(
         target: self,
@@ -276,7 +280,12 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
+        updateEmphasisMarkerVisibility(for: textView.selectedRange)
         updateAutocapitalization()
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        updateEmphasisMarkerVisibility(for: nil)
     }
 
     /// Every caret move lands here, including hardware-keyboard navigation and the
@@ -292,6 +301,9 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             textView.selectedRange = adjustedSelection
             return
         }
+        updateEmphasisMarkerVisibility(
+            for: textView.isFirstResponder ? textView.selectedRange : nil
+        )
         updateAutocapitalization()
     }
 
@@ -590,6 +602,23 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.reloadInputViews()
     }
 
+    private func updateEmphasisMarkerVisibility(for selection: NSRange?) {
+        let previousSelection = highlightingSelection
+        highlightingSelection = selection
+        guard features.hideEmphasisMarkers, previousSelection != selection else { return }
+
+        invalidateHighlighting(
+            inParagraphsContaining: [previousSelection, selection].compactMap { $0 }
+        )
+        refreshFoldPresentationAfterEmphasisChange()
+    }
+
+    private func refreshFoldPresentationAfterEmphasisChange() {
+        guard isViewLoaded, !foldOverlayView.markerOrigins.isEmpty else { return }
+        textView.textLayoutManager?.ensureLayout(for: textView.bounds)
+        updateFoldPresentation()
+    }
+
     func textView(
         _ textView: UITextView,
         shouldChangeTextIn range: NSRange,
@@ -695,6 +724,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private func resetPresentationState() {
         blockStateCache.reset()
         foldState.reset()
+        highlightingSelection = nil
         foldOverlayView.markerOrigins = []
         textView.accessibilityCustomActions = []
     }
@@ -708,7 +738,9 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             for: range,
             in: textStorage,
             blockStateCache: blockStateCache,
-            isFoldedContent: foldState.isHidden(range.location)
+            isFoldedContent: foldState.isHidden(range.location),
+            features: features,
+            selectedRange: highlightingSelection
         )
     }
 
@@ -745,6 +777,27 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
                 range: validRange,
                 changeInLength: 0
             )
+        }
+    }
+
+    private func invalidateHighlighting(inParagraphsContaining ranges: [NSRange]) {
+        let string = textView.textStorage.mutableString
+        let documentRange = NSRange(location: 0, length: string.length)
+        var paragraphRanges: [NSRange] = []
+        for range in ranges {
+            let location = min(range.location, string.length)
+            let length = min(range.length, string.length - location)
+            let paragraphRange = string.paragraphRange(
+                for: NSRange(location: location, length: length)
+            )
+            let validRange = NSIntersectionRange(paragraphRange, documentRange)
+            if validRange.length > 0,
+               !paragraphRanges.contains(where: { NSEqualRanges($0, validRange) }) {
+                paragraphRanges.append(validRange)
+            }
+        }
+        for range in paragraphRanges {
+            invalidateHighlighting(in: range)
         }
     }
 

@@ -77,6 +77,218 @@ final class OrgHighlightingTests: XCTestCase {
         }
     }
 
+    func testEveryOrgEmphasisKindStylesItsMarkedText() throws {
+        let cases: [(line: String, attribute: NSAttributedString.Key)] = [
+            ("*bold*", .font),
+            ("/italic/", .font),
+            ("_underlined_", .underlineStyle),
+            ("=verbatim=", .font),
+            ("~code~", .font),
+            ("+strike-through+", .strikethroughStyle)
+        ]
+
+        for testCase in cases {
+            let contentStyle = try XCTUnwrap(
+                OrgHighlighter.styles(inLine: testCase.line).first {
+                    $0.attributes[testCase.attribute] != nil
+                        && ($0.attributes[.foregroundColor] as? UIColor) != .clear
+                }
+            )
+            XCTAssertEqual(
+                (testCase.line as NSString).substring(with: contentStyle.range),
+                testCase.line,
+                testCase.line
+            )
+        }
+
+        let boldFont = try XCTUnwrap(
+            OrgHighlighter.styles(inLine: "*bold*").first?.attributes[.font] as? UIFont
+        )
+        XCTAssertTrue(boldFont.fontDescriptor.symbolicTraits.contains(.traitBold))
+
+        let italicFont = try XCTUnwrap(
+            OrgHighlighter.styles(inLine: "/italic/").first?.attributes[.font] as? UIFont
+        )
+        XCTAssertTrue(italicFont.fontDescriptor.symbolicTraits.contains(.traitItalic))
+
+        for line in ["=verbatim=", "~code~"] {
+            let font = try XCTUnwrap(
+                OrgHighlighter.styles(inLine: line).first?.attributes[.font] as? UIFont
+            )
+            XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace), line)
+        }
+    }
+
+    func testEmphasisUsesOrgBoundaryRules() {
+        XCTAssertFalse(OrgHighlighter.styles(inLine: "(*bold*), and /italic/.").isEmpty)
+
+        for line in [
+            "word*bold*",
+            "before * bold*",
+            "before *bold *",
+            "before *bold*x"
+        ] {
+            XCTAssertTrue(
+                OrgHighlighter.styles(inLine: line).isEmpty,
+                "styled: \(line.debugDescription)"
+            )
+        }
+    }
+
+    func testTableRulesAreNotStrikeThroughAndEmphasisDoesNotCrossCells() {
+        for line in ["+---+", "|---+---|", " | *left|right* |"] {
+            XCTAssertTrue(OrgHighlighter.styles(inLine: line).isEmpty, line)
+        }
+        XCTAssertFalse(OrgHighlighter.styles(inLine: "| *bold* | plain |").isEmpty)
+    }
+
+    func testHeadingStarsAreNotEmphasisButMarkupInAHeadingIs() {
+        let line = "** Heading with *bold*"
+        let styles = OrgHighlighter.styles(inLine: line)
+        let hiddenRanges = styles.filter {
+            ($0.attributes[.foregroundColor] as? UIColor) == .clear
+        }.map(\.range)
+
+        XCTAssertEqual(hiddenRanges, [
+            NSRange(location: 16, length: 1),
+            NSRange(location: 21, length: 1)
+        ])
+        XCTAssertEqual(styles.first?.range, NSRange(location: 0, length: 22))
+    }
+
+    func testEmphasisMarkersHideByDefaultAndCanBeDisabled() {
+        func hiddenMarkerRanges(
+            features: OrgFeatures = .default,
+            selection: NSRange? = nil
+        ) -> [NSRange] {
+            OrgHighlighter.styles(
+                inLine: "*bold* ",
+                features: features,
+                selectedRange: selection
+            ).filter {
+                ($0.attributes[.foregroundColor] as? UIColor) == .clear
+            }.map(\.range)
+        }
+
+        XCTAssertTrue(OrgFeatures.default.hideEmphasisMarkers)
+        XCTAssertEqual(hiddenMarkerRanges(), [
+            NSRange(location: 0, length: 1),
+            NSRange(location: 5, length: 1)
+        ])
+
+        var features = OrgFeatures.default
+        features.hideEmphasisMarkers = false
+        XCTAssertTrue(hiddenMarkerRanges(features: features).isEmpty)
+    }
+
+    func testSelectionRevealsMarkersUntilTheCaretMovesPastFollowingSpace() {
+        func markersAreHidden(at caret: Int) -> Bool {
+            OrgHighlighter.styles(
+                inLine: "*bold* ",
+                selectedRange: NSRange(location: caret, length: 0)
+            ).contains {
+                ($0.attributes[.foregroundColor] as? UIColor) == .clear
+            }
+        }
+
+        for caret in 0...6 {
+            XCTAssertFalse(markersAreHidden(at: caret), "caret: \(caret)")
+        }
+        XCTAssertTrue(markersAreHidden(at: 7), "the space separates the caret from markup")
+    }
+
+    func testSelectionUsesDocumentOffsetsWhenStylingALaterParagraph() {
+        let text = "before\n*bold* \n" as NSString
+        let paragraph = text.paragraphRange(for: NSRange(location: 7, length: 0))
+
+        let revealed = OrgHighlighter.styles(
+            forParagraph: paragraph,
+            in: text,
+            blockStateCache: OrgBlockParser.Cache(),
+            selectedRange: NSRange(location: 13, length: 0)
+        )
+        XCTAssertFalse(revealed.contains {
+            ($0.attributes[.foregroundColor] as? UIColor) == .clear
+        })
+
+        let hidden = OrgHighlighter.styles(
+            forParagraph: paragraph,
+            in: text,
+            blockStateCache: OrgBlockParser.Cache(),
+            selectedRange: NSRange(location: 14, length: 0)
+        )
+        XCTAssertTrue(hidden.contains {
+            ($0.attributes[.foregroundColor] as? UIColor) == .clear
+        })
+    }
+
+    func testVerbatimAndCodeDoNotProcessInnerOrgSyntax() {
+        for line in ["=literal *stars*=", "~literal /slashes/~"] {
+            let contentFontStyles = OrgHighlighter.styles(inLine: line).filter {
+                let font = $0.attributes[.font] as? UIFont
+                return font?.pointSize ?? 0 > 0.1
+            }
+            XCTAssertEqual(contentFontStyles.count, 1, line)
+            XCTAssertTrue(
+                (contentFontStyles.first?.attributes[.font] as? UIFont)?
+                    .fontDescriptor.symbolicTraits.contains(.traitMonoSpace) == true,
+                line
+            )
+        }
+    }
+
+    func testNestedEmphasisCombinesFacesAndHandlesBothMarkerPairs() throws {
+        let line = "/This is *bold and italic*/"
+        let styles = OrgHighlighter.styles(inLine: line)
+        let fontStyles = styles.filter {
+            ($0.attributes[.font] as? UIFont)?.pointSize ?? 0 > 0.1
+        }
+
+        XCTAssertEqual(fontStyles.count, 2)
+        let innerStyle = try XCTUnwrap(fontStyles.first {
+            (line as NSString).substring(with: $0.range) == "*bold and italic*"
+        })
+        let innerFont = try XCTUnwrap(innerStyle.attributes[.font] as? UIFont)
+        XCTAssertTrue(innerFont.fontDescriptor.symbolicTraits.contains(.traitBold))
+        XCTAssertTrue(innerFont.fontDescriptor.symbolicTraits.contains(.traitItalic))
+
+        XCTAssertEqual(styles.filter {
+            ($0.attributes[.foregroundColor] as? UIColor) == .clear
+        }.map(\.range), [
+            NSRange(location: 0, length: 1),
+            NSRange(location: 26, length: 1),
+            NSRange(location: 9, length: 1),
+            NSRange(location: 25, length: 1)
+        ])
+
+        XCTAssertFalse(OrgHighlighter.styles(
+            inLine: line,
+            selectedRange: NSRange(location: 15, length: 0)
+        ).contains {
+            ($0.attributes[.foregroundColor] as? UIColor) == .clear
+        })
+    }
+
+    func testQuoteBodiesStyleEmphasisButSourceBodiesRemainLiteral() {
+        let quote = "#+begin_quote\n*bold*\n#+end_quote\n" as NSString
+        let quoteLines = paragraphRanges(in: quote)
+        XCTAssertFalse(OrgHighlighter.styles(
+            forParagraph: quoteLines[1],
+            in: quote,
+            blockStateCache: OrgBlockParser.Cache()
+        ).isEmpty)
+
+        let source = "#+begin_src\n*bold*\n#+end_src\n" as NSString
+        let sourceLines = paragraphRanges(in: source)
+        let sourceStyles = OrgHighlighter.styles(
+            forParagraph: sourceLines[1],
+            in: source,
+            blockStateCache: OrgBlockParser.Cache()
+        )
+        XCTAssertEqual(sourceStyles.count, 1)
+        XCTAssertEqual(sourceStyles.first?.range, NSRange(location: 0, length: 7))
+    }
+
     func testSourceBlockHidesDelimiterPrefixesAndStylesItsBody() throws {
         let text = "#+begin_src swift\nlet value = 1\n#+end_src\n" as NSString
         let lines = paragraphRanges(in: text)
