@@ -41,6 +41,45 @@ final class OrgHighlightingTests: XCTestCase {
         }
     }
 
+    func testMetadataLinesAreMutedAndHideTheirSigil() throws {
+        for line in [
+            "#+STARTUP: overview\n",
+            "  #+title: A quiet title\n",
+            "#+PROPERTY: header-args :results silent"
+        ] {
+            let styles = OrgHighlighter.styles(inLine: line)
+            let metadata = try XCTUnwrap(styles.first)
+            let hiddenSigil = try XCTUnwrap(styles.last)
+            let nsLine = line as NSString
+            let contentLength = nsLine.length
+                - (line.hasSuffix("\n") ? 1 : 0)
+
+            XCTAssertEqual(
+                metadata.range,
+                NSRange(location: 0, length: contentLength),
+                line
+            )
+            XCTAssertEqual(
+                metadata.attributes[.foregroundColor] as? UIColor,
+                OrgTheme.blockDelimiterColor,
+                line
+            )
+            XCTAssertEqual(nsLine.substring(with: hiddenSigil.range), "#+", line)
+            XCTAssertEqual(hiddenSigil.attributes[.foregroundColor] as? UIColor, .clear, line)
+            XCTAssertLessThan(
+                (hiddenSigil.attributes[.font] as? UIFont)?.pointSize ?? 1,
+                0.1,
+                line
+            )
+        }
+    }
+
+    func testMetadataStylingRequiresAnOrgKeywordColon() {
+        for line in ["#+ Not metadata", "#+almost", "Text #+TITLE: inline"] {
+            XCTAssertTrue(OrgHighlighter.styles(inLine: line).isEmpty, line)
+        }
+    }
+
     func testTaskKeywordsAreColouredButLookalikesAreNot() {
         func keywordColour(_ line: String) -> UIColor? {
             let styles = OrgHighlighter.styles(inLine: line)

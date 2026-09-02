@@ -4,6 +4,20 @@ import UIKit
 
 @MainActor
 final class OrgFoldingTests: XCTestCase {
+    func testFoldMarkerFollowsTheLastVisualLineOfAWrappedHeadline() throws {
+        let firstLine = CGRect(x: 40, y: 20, width: 280, height: 24)
+        let lastLine = CGRect(x: 40, y: 44, width: 125, height: 24)
+        let markerSize = CGSize(width: 18, height: 20)
+
+        let origin = try XCTUnwrap(FileViewController.foldMarkerOrigin(
+            after: [lastLine, firstLine],
+            markerSize: markerSize
+        ))
+
+        XCTAssertEqual(origin.x, lastLine.maxX)
+        XCTAssertEqual(origin.y, lastLine.midY - markerSize.height / 2)
+    }
+
     func testHeadingOwnsBodyAndDeeperHeadingsButStopsAtAPeer() throws {
         let text = "* Parent\nBody\n** Child\nChild body\n* Peer\nPeer body" as NSString
         let heading = try XCTUnwrap(OrgFolding.heading(
@@ -298,6 +312,341 @@ final class OrgFoldingTests: XCTestCase {
         XCTAssertFalse(state.isHidden(text.range(of: "*** Grandchild").location))
         XCTAssertTrue(state.isHidden(text.range(of: "Grandchild body").location))
         XCTAssertTrue(state.isHidden(text.range(of: "Sibling body").location))
+    }
+
+    func testStartupVisibilityParserRecognizesEveryDocumentOption() {
+        let cases: [(String, OrgFolding.InitialVisibility)] = [
+            ("fold", .overview),
+            ("overview", .overview),
+            ("content", .content),
+            ("nofold", .showAll),
+            ("showall", .showAll),
+            ("show2levels", .showLevels(2)),
+            ("show3levels", .showLevels(3)),
+            ("show4levels", .showLevels(4)),
+            ("show5levels", .showLevels(5)),
+            ("showeverything", .showEverything)
+        ]
+
+        for (option, expected) in cases {
+            XCTAssertEqual(
+                OrgFolding.initialVisibility(
+                    in: "#+STARTUP: \(option)" as NSString,
+                    blockStateCache: OrgBlockParser.Cache()
+                ),
+                expected,
+                option
+            )
+        }
+    }
+
+    func testLastStartupVisibilityTokenWinsAndSourceBodyIsIgnored() {
+        let text = """
+        #+STARTUP: overview indent
+        #+BEGIN_SRC
+        #+STARTUP: showeverything
+        #+END_SRC
+        #+startup: SHOW3LEVELS
+        """ as NSString
+
+        XCTAssertEqual(
+            OrgFolding.initialVisibility(
+                in: text,
+                blockStateCache: OrgBlockParser.Cache()
+            ),
+            .showLevels(3)
+        )
+    }
+
+    func testOverviewShowsOnlyTopLevelHeadlines() {
+        let text = """
+        #+STARTUP: overview
+        Preamble
+        * Parent
+        Parent body
+        ** Child
+        Child body
+        * Peer
+        Peer body
+        """ as NSString
+        let cache = OrgBlockParser.Cache()
+        let state = OrgFolding.State()
+
+        state.applyInitialVisibility(in: text, blockStateCache: cache)
+
+        XCTAssertFalse(state.isHidden(text.range(of: "Preamble").location))
+        XCTAssertFalse(state.isHidden(text.range(of: "* Parent").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Parent body").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "** Child").location))
+        XCTAssertFalse(state.isHidden(text.range(of: "* Peer").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Peer body").location))
+    }
+
+    func testOverviewUsesTheFirstHeadlineAsTopLevel() {
+        let text = """
+        #+STARTUP: overview
+        ** Parent
+        Parent body
+        *** Child
+        Child body
+        ** Peer
+        Peer body
+        """ as NSString
+        let state = OrgFolding.State()
+
+        state.applyInitialVisibility(
+            in: text,
+            blockStateCache: OrgBlockParser.Cache()
+        )
+
+        XCTAssertFalse(state.isHidden(text.range(of: "** Parent").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "*** Child").location))
+        XCTAssertFalse(state.isHidden(text.range(of: "** Peer").location))
+    }
+
+    func testContentShowsEveryHeadlineButHidesEntryBodies() {
+        let text = """
+        #+STARTUP: content
+        * Parent
+        Parent body
+        ** Child
+        Child body
+        *** Grandchild
+        Grandchild body
+        """ as NSString
+        let cache = OrgBlockParser.Cache()
+        let state = OrgFolding.State()
+
+        state.applyInitialVisibility(in: text, blockStateCache: cache)
+
+        for headline in ["* Parent", "** Child", "*** Grandchild"] {
+            XCTAssertFalse(state.isHidden(text.range(of: headline).location), headline)
+        }
+        for body in ["Parent body", "Child body", "Grandchild body"] {
+            XCTAssertTrue(state.isHidden(text.range(of: body).location), body)
+        }
+    }
+
+    func testShowLevelsShowsHeadlinesThroughRequestedDepth() {
+        let text = """
+        #+STARTUP: show2levels
+        * Parent
+        Parent body
+        ** Child
+        Child body
+        *** Grandchild
+        Grandchild body
+        """ as NSString
+        let cache = OrgBlockParser.Cache()
+        let state = OrgFolding.State()
+
+        state.applyInitialVisibility(in: text, blockStateCache: cache)
+
+        XCTAssertFalse(state.isHidden(text.range(of: "* Parent").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Parent body").location))
+        XCTAssertFalse(state.isHidden(text.range(of: "** Child").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Child body").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "*** Grandchild").location))
+    }
+
+    func testShowLevelsUsesLiteralDepthWhenFirstHeadlineIsDeeper() {
+        let text = """
+        #+STARTUP: show2levels
+        ** Parent
+        Parent body
+        *** Child
+        Child body
+        """ as NSString
+        let state = OrgFolding.State()
+
+        state.applyInitialVisibility(
+            in: text,
+            blockStateCache: OrgBlockParser.Cache()
+        )
+
+        XCTAssertFalse(state.isHidden(text.range(of: "** Parent").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Parent body").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "*** Child").location))
+    }
+
+    func testShowLevelsHidesSparseDeepHeadings() {
+        let text = """
+        #+STARTUP: show2levels
+        * Parent
+        Parent body
+        *** Skipped-level child
+        Deep body
+        ** Visible child
+        Visible child body
+        """ as NSString
+        let state = OrgFolding.State()
+
+        state.applyInitialVisibility(
+            in: text,
+            blockStateCache: OrgBlockParser.Cache()
+        )
+
+        XCTAssertTrue(state.isHidden(text.range(of: "*** Skipped-level child").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Deep body").location))
+        XCTAssertFalse(state.isHidden(text.range(of: "** Visible child").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Visible child body").location))
+    }
+
+    func testVisibilityChildrenOverridesDocumentVisibility() {
+        let text = """
+        #+STARTUP: showall
+        * Parent
+        :PROPERTIES:
+        :VISIBILITY: children
+        :END:
+        Parent body
+        ** Child
+        Child body
+        *** Grandchild
+        Grandchild body
+        ** Leaf
+        """ as NSString
+        let cache = OrgBlockParser.Cache()
+        let state = OrgFolding.State()
+
+        state.applyInitialVisibility(in: text, blockStateCache: cache)
+
+        XCTAssertFalse(state.isHidden(text.range(of: "Parent body").location))
+        XCTAssertFalse(state.isHidden(text.range(of: "** Child").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Child body").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "*** Grandchild").location))
+        XCTAssertFalse(state.isHidden(text.range(of: "** Leaf").location))
+    }
+
+    func testVisibilityContentShowsSubtreeOutline() {
+        let text = """
+        * Parent
+        :PROPERTIES:
+        :VISIBILITY: content
+        :END:
+        Parent body
+        ** Child
+        Child body
+        """ as NSString
+        let cache = OrgBlockParser.Cache()
+        let state = OrgFolding.State()
+
+        state.applyInitialVisibility(in: text, blockStateCache: cache)
+
+        XCTAssertFalse(state.isHidden(text.range(of: "* Parent").location))
+        XCTAssertFalse(state.isHidden(text.range(of: "** Child").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Parent body").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Child body").location))
+    }
+
+    func testDetachedPropertiesBlockDoesNotSetVisibility() {
+        let text = """
+        * Parent
+        Ordinary prose makes the following block detached.
+        :PROPERTIES:
+        :VISIBILITY: folded
+        :END:
+        Body
+        ** Child
+        Child body
+        """ as NSString
+        let state = OrgFolding.State()
+
+        state.applyInitialVisibility(
+            in: text,
+            blockStateCache: OrgBlockParser.Cache()
+        )
+
+        XCTAssertFalse(state.isHidden(text.range(of: "Body").location))
+        XCTAssertFalse(state.isHidden(text.range(of: "** Child").location))
+    }
+
+    func testPropertyDrawerMayFollowPlanningAndCommentLines() {
+        let text = """
+        * Parent
+        SCHEDULED: <2026-09-03 Thu>
+        # Kept beside the heading
+        :PROPERTIES:
+        :VISIBILITY: folded
+        :END:
+        Body
+        """ as NSString
+        let state = OrgFolding.State()
+
+        state.applyInitialVisibility(
+            in: text,
+            blockStateCache: OrgBlockParser.Cache()
+        )
+
+        XCTAssertTrue(state.isHidden(text.range(of: "Body").location))
+    }
+
+    func testShowEverythingIgnoresVisibilityProperties() {
+        let body = """
+        * Parent
+        :PROPERTIES:
+        :VISIBILITY: folded
+        :END:
+        Body
+        ** Child
+        Child body
+        """
+        let showAllText = "#+STARTUP: showall\n\(body)" as NSString
+        let showEverythingText = "#+STARTUP: showeverything\n\(body)" as NSString
+        let showAllState = OrgFolding.State()
+        let showEverythingState = OrgFolding.State()
+
+        showAllState.applyInitialVisibility(
+            in: showAllText,
+            blockStateCache: OrgBlockParser.Cache()
+        )
+        showEverythingState.applyInitialVisibility(
+            in: showEverythingText,
+            blockStateCache: OrgBlockParser.Cache()
+        )
+
+        XCTAssertTrue(showAllState.isHidden(showAllText.range(of: "Body").location))
+        XCTAssertTrue(showAllState.isHidden(showAllText.range(of: "** Child").location))
+        XCTAssertFalse(
+            showEverythingState.isHidden(showEverythingText.range(of: "Body").location)
+        )
+        XCTAssertFalse(
+            showEverythingState.isHidden(showEverythingText.range(of: "** Child").location)
+        )
+    }
+
+    func testNestedVisibilityAllRevealsAnOverviewSubtree() {
+        let text = """
+        #+STARTUP: overview
+        * Parent
+        Parent body
+        ** Child
+        :PROPERTIES:
+        :VISIBILITY: all
+        :END:
+        Child body
+        ** Sibling
+        Sibling body
+        """ as NSString
+        let state = OrgFolding.State()
+
+        state.applyInitialVisibility(
+            in: text,
+            blockStateCache: OrgBlockParser.Cache()
+        )
+
+        XCTAssertFalse(state.isHidden(text.range(of: "** Child").location))
+        XCTAssertFalse(state.isHidden(text.range(of: "Child body").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Parent body").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "** Sibling").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Sibling body").location))
+    }
+
+    func testContentVisibilityRequestsAFoldMarker() {
+        XCTAssertTrue(OrgFolding.Visibility.folded.showsFoldMarker)
+        XCTAssertTrue(OrgFolding.Visibility.content.showsFoldMarker)
+        XCTAssertFalse(OrgFolding.Visibility.children.showsFoldMarker)
+        XCTAssertFalse(OrgFolding.Visibility.subtree.showsFoldMarker)
     }
 
     func testFoldedParagraphStyleIsInvisibleAndNearZeroHeight() throws {

@@ -268,6 +268,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             textView.text = document.text
             discardEditHistory()
         }
+        applyInitialFoldVisibility()
         textChangedWhileLoading = false
         textView.isEditable = true
         state = .loaded
@@ -501,6 +502,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         let actionName = switch visibility {
         case .folded: "Expand \(label), collapsed"
         case .children: "Expand \(label), children visible"
+        case .content: "Expand \(label), outline visible"
         case .subtree: "Collapse \(label), expanded"
         }
         return UIAccessibilityCustomAction(name: actionName) { [weak self] _ in
@@ -512,6 +514,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             let announcement = switch newVisibility {
             case .folded: "Collapsed"
             case .children: "Children visible"
+            case .content: "Outline visible"
             case .subtree: "Expanded"
             }
             UIAccessibility.post(
@@ -525,24 +528,36 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private func foldMarkerGeometry(
         for heading: OrgFolding.Heading
     ) -> (origin: CGPoint, hitRect: CGRect)? {
-        guard let end = textView.position(
-                  from: textView.beginningOfDocument,
-                  offset: NSMaxRange(heading.headlineRange)
-              ) else {
-            return nil
-        }
-
-        let caretRect = textView.caretRect(for: end)
         let size = ("..." as NSString).size(withAttributes: [
             .font: OrgTheme.headingFont
         ])
-        let origin = CGPoint(
-            x: caretRect.minX,
-            y: caretRect.midY - size.height / 2
-        )
+        guard let origin = Self.foldMarkerOrigin(
+            after: headlineRects(for: heading),
+            markerSize: size
+        ) else { return nil }
+        let markerRect = CGRect(origin: origin, size: size)
         return (
             origin: textView.convert(origin, to: foldOverlayView),
-            hitRect: CGRect(origin: origin, size: size).union(caretRect)
+            hitRect: markerRect
+        )
+    }
+
+    /// TextKit can associate a caret at the end of a headline with the following
+    /// hidden paragraph. Anchor the ellipsis to the last visual line of the visible
+    /// headline instead, including when a long headline wraps.
+    static func foldMarkerOrigin(
+        after headlineRects: [CGRect],
+        markerSize: CGSize
+    ) -> CGPoint? {
+        guard let lastRect = headlineRects.max(by: { lhs, rhs in
+            if abs(lhs.minY - rhs.minY) > 0.5 {
+                return lhs.minY < rhs.minY
+            }
+            return lhs.maxX < rhs.maxX
+        }) else { return nil }
+        return CGPoint(
+            x: lastRect.maxX,
+            y: lastRect.midY - markerSize.height / 2
         )
     }
 
@@ -558,6 +573,10 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
     private func updateFoldPresentation() {
         guard isViewLoaded, textView.bounds.height > 0 else { return }
+        // Attribute invalidation and viewport layout are lazy in TextKit 2. Resolve
+        // the visible paragraphs before asking for headline rectangles, otherwise
+        // markers can retain geometry from the pre-folded document.
+        textView.textLayoutManager?.ensureLayout(for: textView.bounds)
         let overlaySize = CGSize(
             width: max(textView.bounds.width, textView.contentSize.width),
             height: max(textView.bounds.height, textView.contentSize.height)
@@ -576,7 +595,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             blockStateCache: blockStateCache
         ) {
             let visibility = foldState.visibility(of: heading)
-            if visibility == .folded,
+            if visibility.showsFoldMarker,
                let geometry = foldMarkerGeometry(for: heading) {
                 markerOrigins.append(geometry.origin)
             }
@@ -724,6 +743,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         resetPresentationState()
         document.text = text
         textView.text = text
+        applyInitialFoldVisibility()
         let textLength = textView.textStorage.length
         let selectionLocation = min(selectedRange.location, textLength)
         textView.selectedRange = NSRange(
@@ -750,6 +770,16 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         highlightingSelection = nil
         foldOverlayView.markerOrigins = []
         textView.accessibilityCustomActions = []
+    }
+
+    private func applyInitialFoldVisibility() {
+        foldState.applyInitialVisibility(
+            in: textView.textStorage.mutableString,
+            blockStateCache: blockStateCache
+        )
+        invalidateHighlighting()
+        lastFoldPresentationWidth = nil
+        view.setNeedsLayout()
     }
 
     func textContentStorage(

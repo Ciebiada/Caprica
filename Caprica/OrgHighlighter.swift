@@ -113,6 +113,10 @@ enum OrgHighlighter {
         features: OrgFeatures,
         selectedRange: NSRange?
     ) -> [Style] {
+        if let styles = metadataStyles(inLine: line) {
+            return styles
+        }
+
         let headingMarkerRange = headingMatch(inLine: line)?.range(at: 1)
         var styles = headingStyles(inLine: line)
         if let markerRange = OrgEditing.checkboxMarkerRange(inLine: line) {
@@ -129,6 +133,35 @@ enum OrgHighlighter {
             headingMarkerRange: headingMarkerRange
         ))
         return styles
+    }
+
+    /// Org metadata is useful but secondary to the note itself. Keep its keyword
+    /// and value readable in the secondary label colour while collapsing the `#+`
+    /// sigil, just as block delimiters collapse their structural prefix.
+    private static func metadataStyles(inLine line: String) -> [Style]? {
+        let nsLine = line as NSString
+        guard let match = metadataExpression.firstMatch(
+            in: line,
+            range: NSRange(location: 0, length: nsLine.length)
+        ) else { return nil }
+
+        var contentLength = nsLine.length
+        while contentLength > 0, [10, 13].contains(nsLine.character(at: contentLength - 1)) {
+            contentLength -= 1
+        }
+        return [
+            Style(
+                range: NSRange(location: 0, length: contentLength),
+                attributes: [.foregroundColor: OrgTheme.blockDelimiterColor]
+            ),
+            Style(
+                range: match.range(at: 2),
+                attributes: [
+                    .font: OrgTheme.hiddenMarkerFont,
+                    .foregroundColor: UIColor.clear
+                ]
+            )
+        ]
     }
 
     private static func headingStyles(inLine line: String) -> [Style] {
@@ -354,6 +387,13 @@ enum OrgHighlighter {
     /// followed by a task keyword. `.` stops before the paragraph's line break.
     private static let headingExpression = try! NSRegularExpression(
         pattern: #"(?m)^(\*+)(?=[\t ]|$)(?:[\t ]+(TODO|DONE)(?=[\t ]|$))?.*"#
+    )
+
+    /// A colon distinguishes real Org keywords from ordinary text that happens to
+    /// begin with `#+`. Keyword names use Org's portable ASCII spelling.
+    private static let metadataExpression = try! NSRegularExpression(
+        pattern: #"^([\t ]*)(#\+)[A-Z0-9_]+:"#,
+        options: [.caseInsensitive]
     )
 
     /// Org's default emphasis boundaries: a marker starts at a line boundary or
