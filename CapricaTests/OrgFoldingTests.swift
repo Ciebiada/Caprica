@@ -181,6 +181,125 @@ final class OrgFoldingTests: XCTestCase {
         )
     }
 
+    func testHeadingCyclesThroughFoldedChildrenAndSubtree() throws {
+        let text = """
+        * Parent
+        Parent body
+        ** First
+        First body
+        *** Grandchild
+        Grandchild body
+        ** Leaf
+        * Peer
+        """ as NSString
+        let cache = OrgBlockParser.Cache()
+        let state = OrgFolding.State()
+        let parent = try XCTUnwrap(OrgFolding.heading(
+            at: 0,
+            in: text,
+            blockStateCache: cache
+        ))
+        let parentBody = text.range(of: "Parent body").location
+        let firstHeading = text.range(of: "** First").location
+        let firstBody = text.range(of: "First body").location
+        let grandchildHeading = text.range(of: "*** Grandchild").location
+        let leafHeading = text.range(of: "** Leaf").location
+
+        XCTAssertEqual(state.visibility(of: parent), .subtree)
+
+        XCTAssertEqual(
+            state.cycle(parent, in: text, blockStateCache: cache),
+            .folded
+        )
+        _ = state.refresh(in: text, blockStateCache: cache)
+        XCTAssertTrue(state.isHidden(parentBody))
+        XCTAssertTrue(state.isHidden(firstHeading))
+
+        XCTAssertEqual(
+            state.cycle(parent, in: text, blockStateCache: cache),
+            .children
+        )
+        _ = state.refresh(in: text, blockStateCache: cache)
+        XCTAssertFalse(state.isHidden(parentBody), "the current entry stays visible")
+        XCTAssertFalse(state.isHidden(firstHeading), "direct child headlines are visible")
+        XCTAssertTrue(state.isHidden(firstBody), "direct child bodies stay folded")
+        XCTAssertTrue(state.isHidden(grandchildHeading), "deeper headings stay folded")
+        XCTAssertFalse(state.isHidden(leafHeading), "leaf children are still visible")
+
+        XCTAssertEqual(
+            state.cycle(parent, in: text, blockStateCache: cache),
+            .subtree
+        )
+        _ = state.refresh(in: text, blockStateCache: cache)
+        for location in [parentBody, firstHeading, firstBody, grandchildHeading, leafHeading] {
+            XCTAssertFalse(state.isHidden(location))
+        }
+    }
+
+    func testHeadingWithoutChildrenSkipsChildrenState() throws {
+        let text = "* Heading\nBody" as NSString
+        let cache = OrgBlockParser.Cache()
+        let state = OrgFolding.State()
+        let heading = try XCTUnwrap(OrgFolding.heading(
+            at: 0,
+            in: text,
+            blockStateCache: cache
+        ))
+
+        XCTAssertEqual(
+            state.cycle(heading, in: text, blockStateCache: cache),
+            .folded
+        )
+        _ = state.refresh(in: text, blockStateCache: cache)
+        XCTAssertEqual(
+            state.cycle(heading, in: text, blockStateCache: cache),
+            .subtree
+        )
+    }
+
+    func testChildCanCycleInsideAParentsChildrenView() throws {
+        let text = """
+        * Parent
+        ** Child
+        Child body
+        *** Grandchild
+        Grandchild body
+        ** Sibling
+        Sibling body
+        """ as NSString
+        let cache = OrgBlockParser.Cache()
+        let state = OrgFolding.State()
+        let parent = try XCTUnwrap(OrgFolding.heading(
+            at: 0,
+            in: text,
+            blockStateCache: cache
+        ))
+
+        _ = state.cycle(parent, in: text, blockStateCache: cache)
+        _ = state.refresh(in: text, blockStateCache: cache)
+        _ = state.cycle(parent, in: text, blockStateCache: cache)
+        _ = state.refresh(in: text, blockStateCache: cache)
+
+        let childLocation = text.range(of: "** Child").location
+        let child = try XCTUnwrap(state.heading(
+            at: childLocation,
+            in: text,
+            blockStateCache: cache
+        ))
+        XCTAssertEqual(state.visibility(of: child), .folded)
+        XCTAssertEqual(
+            state.cycle(child, in: text, blockStateCache: cache),
+            .children
+        )
+        _ = state.refresh(in: text, blockStateCache: cache)
+
+        XCTAssertEqual(state.visibility(of: child), .children)
+        XCTAssertFalse(state.isHidden(text.range(of: "Child body").location))
+        XCTAssertFalse(state.isHidden(text.range(of: "*** Grandchild").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Grandchild body").location))
+        XCTAssertTrue(state.isHidden(text.range(of: "Sibling body").location))
+    }
+
     func testFoldedParagraphStyleIsInvisibleAndNearZeroHeight() throws {
         let styles = OrgHighlighter.styles(
             forParagraph: NSRange(location: 0, length: 5),

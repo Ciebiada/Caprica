@@ -7,6 +7,12 @@ import Foundation
 
 /// Finds foldable Org subtrees without changing the plain-text document.
 enum OrgFolding {
+    enum Visibility: Equatable {
+        case folded
+        case children
+        case subtree
+    }
+
     struct Heading: Equatable {
         let lineRange: NSRange
         let headlineRange: NSRange
@@ -20,11 +26,16 @@ enum OrgFolding {
     /// folds currently hide.
     final class State {
         private var collapsedLocations: Set<Int> = []
+        /// Headings currently showing their entry and direct child headlines. The
+        /// direct children themselves are represented in `collapsedLocations`, so
+        /// they can be cycled independently just like they can in Org Mode.
+        private var childrenLocations: Set<Int> = []
         private var hiddenRanges: [NSRange] = []
         private var headingCache: [Int: Heading] = [:]
 
         func reset() {
             collapsedLocations = []
+            childrenLocations = []
             hiddenRanges = []
             headingCache = [:]
         }
@@ -33,9 +44,25 @@ enum OrgFolding {
         /// boundaries that describe the pre-edit text.
         func prepareForEdit(replacing range: NSRange, with replacement: String) {
             headingCache = [:]
-            guard !collapsedLocations.isEmpty else { return }
             let delta = replacement.utf16.count - range.length
-            collapsedLocations = Set(collapsedLocations.compactMap { location in
+            collapsedLocations = shifted(
+                collapsedLocations,
+                replacing: range,
+                by: delta
+            )
+            childrenLocations = shifted(
+                childrenLocations,
+                replacing: range,
+                by: delta
+            )
+        }
+
+        private func shifted(
+            _ locations: Set<Int>,
+            replacing range: NSRange,
+            by delta: Int
+        ) -> Set<Int> {
+            Set(locations.compactMap { location in
                 if NSMaxRange(range) <= location { return location + delta }
                 if range.location > location { return location }
                 return nil
@@ -46,16 +73,71 @@ enum OrgFolding {
             collapsedLocations.contains(heading.lineRange.location)
         }
 
+        func visibility(of heading: Heading) -> Visibility {
+            if collapsedLocations.contains(heading.lineRange.location) {
+                return .folded
+            }
+            if childrenLocations.contains(heading.lineRange.location) {
+                return .children
+            }
+            return .subtree
+        }
+
         func isHidden(_ location: Int) -> Bool {
             hiddenRanges.contains { NSLocationInRange(location, $0) }
         }
 
         func collapse(_ heading: Heading) {
+            childrenLocations.remove(heading.lineRange.location)
             collapsedLocations.insert(heading.lineRange.location)
         }
 
         func expand(_ heading: Heading) {
             collapsedLocations.remove(heading.lineRange.location)
+            childrenLocations.remove(heading.lineRange.location)
+        }
+
+        /// Matches Org Mode's local visibility cycle: FOLDED -> CHILDREN ->
+        /// SUBTREE -> FOLDED. Org's default skips CHILDREN when the entry has no
+        /// child headings. Moving a child away from its parent's canonical CHILDREN
+        /// view leaves that parent partially expanded, so its next cycle folds it.
+        @discardableResult
+        func cycle(
+            _ heading: Heading,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) -> Visibility {
+            let currentVisibility = visibility(of: heading)
+            invalidateChildrenStateOfAncestors(
+                of: heading,
+                in: string,
+                blockStateCache: blockStateCache
+            )
+
+            switch currentVisibility {
+            case .folded:
+                clearVisibility(in: heading)
+                let children = directChildren(
+                    of: heading,
+                    in: string,
+                    blockStateCache: blockStateCache
+                )
+                guard children.hasAny else { return .subtree }
+                collapsedLocations.formUnion(
+                    children.foldable.map { $0.lineRange.location }
+                )
+                childrenLocations.insert(heading.lineRange.location)
+                return .children
+
+            case .children:
+                clearVisibility(in: heading)
+                return .subtree
+
+            case .subtree:
+                clearVisibility(in: heading)
+                collapsedLocations.insert(heading.lineRange.location)
+                return .folded
+            }
         }
 
         func heading(
@@ -158,6 +240,33 @@ enum OrgFolding {
             blockStateCache: OrgBlockParser.Cache
         ) -> NSRange? {
             let oldRanges = hiddenRanges
+            var validChildrenLocations: Set<Int> = []
+
+            // A canonical CHILDREN view always folds the current direct children.
+            // Rebuild those generated folds after an edit in case a heading moved,
+            // appeared, or disappeared.
+            for location in childrenLocations.sorted() {
+                guard let parent = heading(
+                    at: location,
+                    in: string,
+                    blockStateCache: blockStateCache
+                ) else {
+                    continue
+                }
+                let children = directChildren(
+                    of: parent,
+                    in: string,
+                    blockStateCache: blockStateCache
+                )
+                guard children.hasAny else { continue }
+                clearCollapsedLocations(in: parent)
+                collapsedLocations.formUnion(
+                    children.foldable.map { $0.lineRange.location }
+                )
+                validChildrenLocations.insert(location)
+            }
+            childrenLocations = validChildrenLocations
+
             var validLocations: Set<Int> = []
             var ranges: [NSRange] = []
 
@@ -183,6 +292,95 @@ enum OrgFolding {
                 return nil
             }
             return NSRange(location: start, length: end - start)
+        }
+
+        private func clearVisibility(in heading: Heading) {
+            clearCollapsedLocations(in: heading, includingHeading: true)
+            let start = heading.lineRange.location
+            let end = NSMaxRange(heading.contentRange)
+            childrenLocations = childrenLocations.filter {
+                $0 < start || $0 >= end
+            }
+        }
+
+        private func clearCollapsedLocations(
+            in heading: Heading,
+            includingHeading: Bool = false
+        ) {
+            let start = includingHeading
+                ? heading.lineRange.location
+                : heading.contentRange.location
+            let end = NSMaxRange(heading.contentRange)
+            collapsedLocations = collapsedLocations.filter {
+                $0 < start || $0 >= end
+            }
+        }
+
+        private func invalidateChildrenStateOfAncestors(
+            of selectedHeading: Heading,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) {
+            let selectedLocation = selectedHeading.lineRange.location
+            childrenLocations = childrenLocations.filter { location in
+                guard location != selectedLocation,
+                      let candidate = heading(
+                          at: location,
+                          in: string,
+                          blockStateCache: blockStateCache
+                      ) else {
+                    return location == selectedLocation
+                }
+                return !NSLocationInRange(selectedLocation, candidate.contentRange)
+            }
+        }
+
+        private func directChildren(
+            of parent: Heading,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) -> (hasAny: Bool, foldable: [Heading]) {
+            let parentLevel = parent.markerRange.length
+            var ancestorLevels = [parentLevel]
+            var hasAny = false
+            var foldable: [Heading] = []
+            var location = parent.contentRange.location
+            let end = NSMaxRange(parent.contentRange)
+
+            while location < end {
+                let lineRange = string.lineRange(
+                    for: NSRange(location: location, length: 0)
+                )
+                defer { location = NSMaxRange(lineRange) }
+                guard case .ordinary = OrgBlockParser.paragraph(
+                    for: lineRange,
+                    in: string,
+                    cache: blockStateCache
+                ), let markerRange = OrgFolding.headingMarkerRange(
+                    inLine: string.substring(with: lineRange)
+                ) else {
+                    continue
+                }
+
+                let level = markerRange.length
+                while ancestorLevels.last.map({ $0 >= level }) == true {
+                    ancestorLevels.removeLast()
+                }
+                guard ancestorLevels.last != nil else { break }
+
+                if ancestorLevels.count == 1 {
+                    hasAny = true
+                    if let child = heading(
+                        at: lineRange,
+                        in: string,
+                        blockStateCache: blockStateCache
+                    ) {
+                        foldable.append(child)
+                    }
+                }
+                ancestorLevels.append(level)
+            }
+            return (hasAny, foldable)
         }
 
         private static func merged(_ ranges: [NSRange]) -> [NSRange] {

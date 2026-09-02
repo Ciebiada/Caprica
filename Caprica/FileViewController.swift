@@ -58,6 +58,9 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private var lastFoldPresentationWidth: CGFloat?
     private var highlightingSelection: NSRange?
 
+    private static let minimumExpandedFoldHitWidth: CGFloat = 44
+    private static let expandedFoldHitSlop: CGFloat = 12
+
     private lazy var checkboxTapGestureRecognizer = UITapGestureRecognizer(
         target: self,
         action: #selector(didTapCheckbox(_:))
@@ -343,10 +346,14 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         toggleFold(heading)
     }
 
-    private func toggleFold(_ heading: OrgFolding.Heading) {
-        if foldState.isCollapsed(heading) {
-            foldState.expand(heading)
-        } else {
+    @discardableResult
+    private func toggleFold(_ heading: OrgFolding.Heading) -> OrgFolding.Visibility {
+        let visibility = foldState.cycle(
+            heading,
+            in: textView.textStorage.mutableString,
+            blockStateCache: blockStateCache
+        )
+        if visibility == .folded {
             let adjustedSelection = OrgFolding.selectionAfterFolding(
                 textView.selectedRange,
                 heading: heading
@@ -354,7 +361,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             if adjustedSelection != textView.selectedRange {
                 textView.selectedRange = adjustedSelection
             }
-            foldState.collapse(heading)
         }
         _ = foldState.refresh(
             in: textView.textStorage.mutableString,
@@ -363,19 +369,19 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         invalidateHighlighting(in: heading.contentRange)
         textView.textLayoutManager?.ensureLayout(for: textView.bounds)
         updateFoldPresentation()
+        return visibility
     }
 
-    private func toggleFold(at location: Int) -> Bool {
+    private func toggleFold(at location: Int) -> OrgFolding.Visibility? {
         guard !foldState.isHidden(location),
               let heading = foldState.heading(
                   at: location,
                   in: textView.textStorage.mutableString,
                   blockStateCache: blockStateCache
               ) else {
-            return false
+            return nil
         }
-        toggleFold(heading)
-        return true
+        return toggleFold(heading)
     }
 
     /// Maps a visible marker's rendered rectangle back to its plain-text range. The
@@ -431,9 +437,16 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         }
 
         let markerRect = textView.firstRect(for: markerTextRange)
+        // Treat the marker as a control in the leading gutter. The extra room
+        // covers the separating whitespace and normal finger imprecision without
+        // claiming the rest of the headline from cursor placement.
+        let hitMaxX = max(
+            Self.minimumExpandedFoldHitWidth,
+            markerRect.maxX + Self.expandedFoldHitSlop
+        )
         guard markerRect.minY <= point.y,
               point.y <= markerRect.maxY,
-              point.x <= markerRect.maxX else {
+              point.x <= hitMaxX else {
             return nil
         }
         return heading
@@ -482,19 +495,28 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private func foldAccessibilityAction(
         for heading: OrgFolding.Heading,
         in string: NSString,
-        isCollapsed: Bool
+        visibility: OrgFolding.Visibility
     ) -> UIAccessibilityCustomAction {
         let label = foldAccessibilityLabel(for: heading, in: string)
-        let actionName = isCollapsed
-            ? "Expand \(label), collapsed"
-            : "Collapse \(label), expanded"
+        let actionName = switch visibility {
+        case .folded: "Expand \(label), collapsed"
+        case .children: "Expand \(label), children visible"
+        case .subtree: "Collapse \(label), expanded"
+        }
         return UIAccessibilityCustomAction(name: actionName) { [weak self] _ in
-            guard self?.toggleFold(at: heading.lineRange.location) == true else {
+            guard let newVisibility = self?.toggleFold(
+                at: heading.lineRange.location
+            ) else {
                 return false
+            }
+            let announcement = switch newVisibility {
+            case .folded: "Collapsed"
+            case .children: "Children visible"
+            case .subtree: "Expanded"
             }
             UIAccessibility.post(
                 notification: .announcement,
-                argument: isCollapsed ? "Expanded" : "Collapsed"
+                argument: announcement
             )
             return true
         }
@@ -553,15 +575,16 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             in: string,
             blockStateCache: blockStateCache
         ) {
-            let isCollapsed = foldState.isCollapsed(heading)
-            if isCollapsed, let geometry = foldMarkerGeometry(for: heading) {
+            let visibility = foldState.visibility(of: heading)
+            if visibility == .folded,
+               let geometry = foldMarkerGeometry(for: heading) {
                 markerOrigins.append(geometry.origin)
             }
             accessibilityActions.append(
                 foldAccessibilityAction(
                     for: heading,
                     in: string,
-                    isCollapsed: isCollapsed
+                    visibility: visibility
                 )
             )
         }
