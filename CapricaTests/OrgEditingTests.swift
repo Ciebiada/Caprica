@@ -68,6 +68,53 @@ final class OrgEditingTests: XCTestCase {
         }
     }
 
+    func testReturnAfterFoldedHeadingInsertsSiblingAfterItsSubtree() throws {
+        let initialText = "* Parent\nBody\n** Child\nChild body\n* Peer"
+        let (controller, textView, _) = try makeEditor(initialText: initialText)
+        textView.selectedRange = NSRange(location: "* Parent".utf16.count, length: 0)
+
+        XCTAssertEqual(controller.toggleFold(at: 0), .folded)
+        type("\n", in: controller, textView: textView)
+
+        XCTAssertEqual(
+            textView.text,
+            "* Parent\nBody\n** Child\nChild body\n* \n* Peer"
+        )
+        XCTAssertEqual(
+            textView.selectedRange,
+            NSRange(location: ("* Parent\nBody\n** Child\nChild body\n* ").utf16.count, length: 0)
+        )
+        XCTAssertEqual(
+            controller.toggleFold(at: 0),
+            .children,
+            "the parent should remain folded after inserting its sibling"
+        )
+    }
+
+    func testReturnsAfterFinalFoldedHeadingCreateSiblingThenRevealContent() throws {
+        for suffix in ["Body", "Body\n"] {
+            let initialText = "* Parent\n" + suffix
+            let (controller, textView, _) = try makeEditor(initialText: initialText)
+            textView.selectedRange = NSRange(location: "* Parent".utf16.count, length: 0)
+
+            XCTAssertEqual(controller.toggleFold(at: 0), .folded)
+            type("\n", in: controller, textView: textView)
+
+            XCTAssertEqual(textView.text, "* Parent\nBody\n* ", suffix)
+            XCTAssertEqual(textView.selectedRange, caret(atEndOf: textView.text), suffix)
+
+            type("\n", in: controller, textView: textView)
+
+            XCTAssertEqual(textView.text, "* Parent\nBody\n", suffix)
+            XCTAssertEqual(textView.selectedRange, caret(atEndOf: textView.text), suffix)
+            XCTAssertEqual(
+                controller.toggleFold(at: 0),
+                .folded,
+                "the parent should have been unfolded before typing resumed"
+            )
+        }
+    }
+
     func testCaretAfterAPrefixCountsAsTheStartOfTheLine() {
         for prefix in ["* ", "*** ", "  - ", "\t+ ", "  - [ ] ", "- [X] "] {
             let text = "before\n" + prefix
@@ -101,6 +148,16 @@ final class OrgEditingTests: XCTestCase {
         let edit = try returnEdit(atEndOf: text)
 
         XCTAssertEqual(applying(edit, to: text), "")
+    }
+
+    func testEmptyHeadingOutdentsOneLevelAtATimeThenExits() throws {
+        var text = "*** "
+
+        for expected in ["** ", "* ", ""] {
+            let edit = try returnEdit(atEndOf: text)
+            text = applying(edit, to: text)
+            XCTAssertEqual(text, expected)
+        }
     }
 
     func testEmptyNestedItemOutdentsThroughContiguousParentsThenExits() throws {

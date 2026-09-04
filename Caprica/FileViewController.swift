@@ -320,7 +320,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             return checkboxMarkerRange(at: point) != nil
         }
         if gestureRecognizer === foldTapGestureRecognizer {
-            return foldHeading(at: point) != nil
+            return headingLocation(at: point) != nil
         }
         return true
     }
@@ -338,13 +338,12 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     @objc private func didTapFold(_ gestureRecognizer: UITapGestureRecognizer) {
-        guard let heading = foldHeading(
+        guard let location = headingLocation(
             at: gestureRecognizer.location(in: textView)
         ) else {
             return
         }
-
-        toggleFold(heading)
+        _ = toggleFold(at: location)
     }
 
     @discardableResult
@@ -373,7 +372,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         return visibility
     }
 
-    private func toggleFold(at location: Int) -> OrgFolding.Visibility? {
+    internal func toggleFold(at location: Int) -> OrgFolding.Visibility? {
         guard !foldState.isHidden(location),
               let heading = foldState.heading(
                   at: location,
@@ -407,16 +406,17 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         return nil
     }
 
-    /// Expanded headings fold only from the invisible leading gutter. A folded
-    /// heading gets first refusal across its visible headline and ellipsis as well,
-    /// so the first tap reveals its subtree instead of moving the insertion point.
-    private func foldHeading(at point: CGPoint) -> OrgFolding.Heading? {
+    /// Every heading owns the same left-side target, including leaves where tapping
+    /// it intentionally does nothing. A folded heading additionally gets first
+    /// refusal across its visible headline and ellipsis, so the first tap reveals
+    /// its subtree instead of moving the insertion point.
+    private func headingLocation(at point: CGPoint) -> Int? {
         let string = textView.textStorage.mutableString
         for heading in foldState.visibleCollapsedHeadings(
             in: string,
             blockStateCache: blockStateCache
         ) where foldedHeading(heading, contains: point) {
-            return heading
+            return heading.lineRange.location
         }
 
         guard let position = textView.closestPosition(to: point) else { return nil }
@@ -427,13 +427,12 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             for: NSRange(location: offset, length: 0)
         )
         guard !foldState.isHidden(lineRange.location),
-              let heading = foldState.heading(
+              let outlineHeading = OrgFolding.outlineHeading(
                   at: lineRange,
                   in: string,
                   blockStateCache: blockStateCache
               ),
-              !foldState.isCollapsed(heading),
-              let markerTextRange = textRange(for: heading.markerRange) else {
+              let markerTextRange = textRange(for: outlineHeading.markerRange) else {
             return nil
         }
 
@@ -450,7 +449,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
               point.x <= hitMaxX else {
             return nil
         }
-        return heading
+        return outlineHeading.lineRange.location
     }
 
     private func foldedHeading(
@@ -697,12 +696,19 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         // The storage's own string, so looking for an edit costs no copy of the
         // document.
         let string = textView.textStorage.mutableString
-        if let edit = OrgEditing.edit(
+        if var edit = OrgEditing.edit(
             in: string,
             selectedRange: range,
             replacementText: text,
             features: features
         ) {
+            if text == "\n", let heading = foldState.collapsedHeadingEnding(
+                at: range.location,
+                in: string,
+                blockStateCache: blockStateCache
+            ) {
+                edit = newlineEdit(edit, after: heading, in: string)
+            }
             if text == " ", let pendingShortcut, pendingShortcut.expectedSelection == range {
                 // Fold the shortcut character's own undo into this edit's, so one undo
                 // takes the reader back to the literal text they typed.
@@ -732,6 +738,30 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
         prepareTextChange(replacing: range, with: text)
         return true
+    }
+
+    /// Moves a continued heading from the visible edge of a fold to the subtree's
+    /// true end. At a following peer the existing line break belongs before the new
+    /// heading, so the break from Return moves to the other side of its prefix.
+    private func newlineEdit(
+        _ edit: OrgEditing.Edit,
+        after heading: OrgFolding.Heading,
+        in string: NSString
+    ) -> OrgEditing.Edit {
+        let location = NSMaxRange(heading.contentRange)
+        let continuation = String(edit.replacement.dropFirst())
+        let startsLine = location == 0
+            || [10, 13].contains(string.character(at: location - 1))
+        let leadingBreak = startsLine ? "" : "\n"
+        let trailingBreak = location < string.length ? "\n" : ""
+        return OrgEditing.Edit(
+            range: NSRange(location: location, length: 0),
+            replacement: leadingBreak + continuation + trailingBreak,
+            selectedRange: NSRange(
+                location: location + leadingBreak.utf16.count + continuation.utf16.count,
+                length: 0
+            )
+        )
     }
 
     func orgDocument(_ document: OrgDocument, didReload text: String) {
@@ -900,6 +930,11 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
                 string: edit.replacement,
                 attributes: textView.typingAttributes
             )
+        )
+        foldState.revealCollapsedContent(
+            containing: edit.selectedRange,
+            in: textView.textStorage.mutableString,
+            blockStateCache: blockStateCache
         )
         textView.selectedRange = edit.selectedRange
         refreshFoldingAfterTextChange()

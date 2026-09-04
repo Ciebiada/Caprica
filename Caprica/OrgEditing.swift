@@ -192,13 +192,10 @@ enum OrgEditing {
         guard selectedRange.location >= line.contentStart(after: prefix) else { return nil }
 
         if line.text == prefix.matchedText, selectedRange.location == line.contentEnd {
-            if prefix.isList,
-               let previousIndentation = previousNestingIndentation(
-                   in: string,
-                   before: line.range.location,
-                   currentIndentation: prefix.indentation
-               ) {
-                let movedPrefix = previousIndentation + prefix.marker
+            if let movedPrefix = prefix.outdented(
+                in: string,
+                before: line.range.location
+            ) {
                 return Edit(
                     range: line.range,
                     replacement: movedPrefix,
@@ -418,6 +415,22 @@ enum OrgEditing {
             switch kind {
             case .heading: indentation + OrgEditing.headingShortcutMarker + marker
             case .bullet, .checkbox: indentation + "  " + marker
+            }
+        }
+
+        /// This prefix one level up. Lists return to an indentation found in the
+        /// surrounding list; headings always lose exactly one star.
+        func outdented(in string: NSString, before location: Int) -> String? {
+            switch kind {
+            case .heading:
+                guard marker.hasPrefix("**") else { return nil }
+                return String(marker.dropFirst())
+            case .bullet, .checkbox:
+                return OrgEditing.previousNestingIndentation(
+                    in: string,
+                    before: location,
+                    currentIndentation: indentation
+                ).map { $0 + marker }
             }
         }
     }

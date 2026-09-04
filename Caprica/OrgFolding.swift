@@ -34,9 +34,11 @@ enum OrgFolding {
         let contentEndsAtDocumentEnd: Bool
     }
 
-    private struct OutlineHeading {
+    struct OutlineHeading {
         let lineRange: NSRange
-        let level: Int
+        let markerRange: NSRange
+
+        var level: Int { markerRange.length }
     }
 
     private enum DirectiveVisibility {
@@ -376,6 +378,20 @@ enum OrgFolding {
             }
         }
 
+        /// The visible collapsed heading whose headline ends at `location`. This is
+        /// the point immediately before the fold marker, where inserting another
+        /// heading should respect the concealed subtree instead of splitting it.
+        func collapsedHeadingEnding(
+            at location: Int,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) -> Heading? {
+            visibleCollapsedHeadings(
+                in: string,
+                blockStateCache: blockStateCache
+            ).first { NSMaxRange($0.headlineRange) == location }
+        }
+
         func visibleFoldableHeadings(
             in string: NSString,
             blockStateCache: OrgBlockParser.Cache
@@ -404,6 +420,38 @@ enum OrgFolding {
             in string: NSString,
             blockStateCache: OrgBlockParser.Cache
         ) -> NSRange {
+            collapsedSelection(
+                containing: selectedRange,
+                in: string,
+                blockStateCache: blockStateCache
+            )?.adjusted ?? selectedRange
+        }
+
+        /// An edit can move a fold boundary over its resulting selection. Reveal
+        /// that subtree so the insertion point never ends up in concealed text.
+        func revealCollapsedContent(
+            containing selectedRange: NSRange,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) {
+            guard let collapse = collapsedSelection(
+                containing: selectedRange,
+                in: string,
+                blockStateCache: blockStateCache
+            ) else { return }
+            invalidateChildrenStateOfAncestors(
+                of: collapse.heading,
+                in: string,
+                blockStateCache: blockStateCache
+            )
+            clearVisibility(in: collapse.heading)
+        }
+
+        private func collapsedSelection(
+            containing selectedRange: NSRange,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) -> (heading: Heading, adjusted: NSRange)? {
             for location in collapsedLocations.sorted() {
                 guard !isHidden(location), let heading = heading(
                     at: location,
@@ -414,9 +462,7 @@ enum OrgFolding {
                     selectedRange,
                     heading: heading
                 )
-                if adjusted != selectedRange {
-                    return adjusted
-                }
+                if adjusted != selectedRange { return (heading, adjusted) }
             }
             for location in sectionCollapsedLocations.sorted() {
                 guard !isHidden(location), let heading = heading(
@@ -424,20 +470,20 @@ enum OrgFolding {
                     in: string,
                     blockStateCache: blockStateCache
                 ) else { continue }
-                let sectionRange = OrgFolding.sectionRange(
+                let hiddenRange = OrgFolding.sectionRange(
                     of: heading,
                     in: string,
                     blockStateCache: blockStateCache
                 )
                 let adjusted = OrgFolding.selectionAfterHiding(
                     selectedRange,
-                    hiddenRange: sectionRange,
+                    hiddenRange: hiddenRange,
                     heading: heading,
-                    hiddenRangeEndsAtDocumentEnd: NSMaxRange(sectionRange) == string.length
+                    hiddenRangeEndsAtDocumentEnd: NSMaxRange(hiddenRange) == string.length
                 )
-                if adjusted != selectedRange { return adjusted }
+                if adjusted != selectedRange { return (heading, adjusted) }
             }
-            return selectedRange
+            return nil
         }
 
         /// Re-resolves subtree boundaries after text changes. The returned span is
@@ -821,17 +867,12 @@ enum OrgFolding {
                 for: NSRange(location: location, length: 0)
             )
             defer { location = NSMaxRange(lineRange) }
-            guard case .ordinary = OrgBlockParser.paragraph(
-                for: lineRange,
+            guard let heading = outlineHeading(
+                at: lineRange,
                 in: string,
-                cache: blockStateCache
-            ), let markerRange = headingMarkerRange(
-                inLine: string.substring(with: lineRange)
+                blockStateCache: blockStateCache
             ) else { continue }
-            headings.append(OutlineHeading(
-                lineRange: lineRange,
-                level: markerRange.length
-            ))
+            headings.append(heading)
         }
         return headings
     }
@@ -989,19 +1030,15 @@ enum OrgFolding {
         in string: NSString,
         blockStateCache: OrgBlockParser.Cache
     ) -> Heading? {
-        guard lineRange.location < string.length,
-              case .ordinary = OrgBlockParser.paragraph(
-                  for: lineRange,
-                  in: string,
-                  cache: blockStateCache
-              ),
-              let markerRange = headingMarkerRange(
-                  inLine: string.substring(with: lineRange)
-              ) else {
+        guard let outlineHeading = outlineHeading(
+            at: lineRange,
+            in: string,
+            blockStateCache: blockStateCache
+        ) else {
             return nil
         }
 
-        let level = markerRange.length
+        let level = outlineHeading.level
         var headlineEnd = NSMaxRange(lineRange)
         while headlineEnd > lineRange.location,
               [10, 13].contains(string.character(at: headlineEnd - 1)) {
@@ -1046,12 +1083,35 @@ enum OrgFolding {
         return Heading(
             lineRange: lineRange,
             headlineRange: headlineRange,
+            markerRange: outlineHeading.markerRange,
+            contentRange: contentRange,
+            contentEndsAtDocumentEnd: contentEnd == string.length
+        )
+    }
+
+    /// Parses any Org heading, whether or not it has content that can be folded.
+    static func outlineHeading(
+        at lineRange: NSRange,
+        in string: NSString,
+        blockStateCache: OrgBlockParser.Cache
+    ) -> OutlineHeading? {
+        guard lineRange.location < string.length,
+              case .ordinary = OrgBlockParser.paragraph(
+                  for: lineRange,
+                  in: string,
+                  cache: blockStateCache
+              ),
+              let markerRange = headingMarkerRange(
+                  inLine: string.substring(with: lineRange)
+              ) else {
+            return nil
+        }
+        return OutlineHeading(
+            lineRange: lineRange,
             markerRange: NSRange(
                 location: lineRange.location + markerRange.location,
                 length: markerRange.length
-            ),
-            contentRange: contentRange,
-            contentEndsAtDocumentEnd: contentEnd == string.length
+            )
         )
     }
 

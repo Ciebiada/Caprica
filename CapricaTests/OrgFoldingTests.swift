@@ -44,6 +44,18 @@ final class OrgFoldingTests: XCTestCase {
         }
     }
 
+    func testLeafIsStillAnOutlineHeading() throws {
+        let text = "* Leaf" as NSString
+
+        let heading = try XCTUnwrap(OrgFolding.outlineHeading(
+            at: NSRange(location: 0, length: text.length),
+            in: text,
+            blockStateCache: OrgBlockParser.Cache()
+        ))
+
+        XCTAssertEqual(text.substring(with: heading.markerRange), "*")
+    }
+
     func testDeeperHeadingCountsAsContent() throws {
         let text = "* Parent\n** Child" as NSString
         let heading = try XCTUnwrap(OrgFolding.heading(
