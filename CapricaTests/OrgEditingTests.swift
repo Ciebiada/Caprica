@@ -91,6 +91,35 @@ final class OrgEditingTests: XCTestCase {
         )
     }
 
+    func testBackspaceAfterReturnOnFoldedHeadingReturnsToParentHeadline() throws {
+        for suffix in ["", "\n* Peer"] {
+            let initialText = "* Parent\n** Child" + suffix
+            let (controller, textView, _) = try makeEditor(initialText: initialText)
+            textView.selectedRange = NSRange(location: "* Parent".utf16.count, length: 0)
+
+            XCTAssertEqual(controller.toggleFold(at: 0), .folded)
+            type("\n", in: controller, textView: textView)
+
+            let spaceBeforeCaret = NSRange(
+                location: textView.selectedRange.location - 1,
+                length: 1
+            )
+            XCTAssertFalse(deletes(spaceBeforeCaret, in: controller, textView: textView))
+
+            XCTAssertEqual(textView.text, initialText, suffix)
+            XCTAssertEqual(
+                textView.selectedRange,
+                NSRange(location: "* Parent".utf16.count, length: 0),
+                suffix
+            )
+            XCTAssertEqual(
+                controller.toggleFold(at: 0),
+                .children,
+                "the parent should stay folded after removing the sibling"
+            )
+        }
+    }
+
     func testReturnsAfterFinalFoldedHeadingCreateSiblingThenRevealContent() throws {
         for suffix in ["Body", "Body\n"] {
             let initialText = "* Parent\n" + suffix

@@ -709,6 +709,19 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             ) {
                 edit = newlineEdit(edit, after: heading, in: string)
             }
+            if text.isEmpty, let heading = foldedHeadingBeforeEmptySibling(
+                at: range.location,
+                in: string
+            ) {
+                edit = OrgEditing.Edit(
+                    range: edit.range,
+                    replacement: edit.replacement,
+                    selectedRange: NSRange(
+                        location: NSMaxRange(heading.headlineRange),
+                        length: 0
+                    )
+                )
+            }
             if text == " ", let pendingShortcut, pendingShortcut.expectedSelection == range {
                 // Fold the shortcut character's own undo into this edit's, so one undo
                 // takes the reader back to the literal text they typed.
@@ -738,6 +751,38 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
         prepareTextChange(replacing: range, with: text)
         return true
+    }
+
+    /// Backspace on the empty sibling made after a folded heading physically joins
+    /// the last concealed line. Keep the fold intact and put the caret back at the
+    /// visible headline from which Return created that sibling.
+    private func foldedHeadingBeforeEmptySibling(
+        at location: Int,
+        in string: NSString
+    ) -> OrgFolding.Heading? {
+        guard location >= 0, location < string.length else { return nil }
+        let lineRange = string.lineRange(
+            for: NSRange(location: location, length: 0)
+        )
+        guard let sibling = OrgFolding.outlineHeading(
+            at: lineRange,
+            in: string,
+            blockStateCache: blockStateCache
+        ) else { return nil }
+
+        let remainderRange = NSRange(
+            location: NSMaxRange(sibling.markerRange),
+            length: NSMaxRange(lineRange) - NSMaxRange(sibling.markerRange)
+        )
+        guard string.substring(with: remainderRange).allSatisfy(\.isWhitespace) else {
+            return nil
+        }
+        return foldState.collapsedHeadingBeforeSibling(
+            at: lineRange.location,
+            level: sibling.markerRange.length,
+            in: string,
+            blockStateCache: blockStateCache
+        )
     }
 
     /// Moves a continued heading from the visible edge of a fold to the subtree's

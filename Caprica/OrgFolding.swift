@@ -392,6 +392,24 @@ enum OrgFolding {
             ).first { NSMaxRange($0.headlineRange) == location }
         }
 
+        /// The visible folded heading whose concealed subtree ends where a same-level
+        /// sibling begins. This lets an edit at that visible boundary return to the
+        /// parent headline instead of landing on the last hidden descendant.
+        func collapsedHeadingBeforeSibling(
+            at location: Int,
+            level: Int,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) -> Heading? {
+            visibleCollapsedHeadings(
+                in: string,
+                blockStateCache: blockStateCache
+            ).first {
+                NSMaxRange($0.contentRange) == location
+                    && $0.markerRange.length == level
+            }
+        }
+
         func visibleFoldableHeadings(
             in string: NSString,
             blockStateCache: OrgBlockParser.Cache
