@@ -58,9 +58,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private var lastFoldPresentationWidth: CGFloat?
     private var highlightingSelection: NSRange?
 
-    private static let minimumExpandedFoldHitWidth: CGFloat = 44
-    private static let expandedFoldHitSlop: CGFloat = 12
-
     private lazy var checkboxTapGestureRecognizer = UITapGestureRecognizer(
         target: self,
         action: #selector(didTapCheckbox(_:))
@@ -406,17 +403,24 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         return nil
     }
 
-    /// Every heading owns the same left-side target, including leaves where tapping
-    /// it intentionally does nothing. A folded heading additionally gets first
-    /// refusal across its visible headline and ellipsis, so the first tap reveals
-    /// its subtree instead of moving the insertion point.
+    /// Reading mode makes each foldable headline act like a disclosure control.
+    /// Once editing begins, the text view owns every tap so it can place the caret.
+    /// Use rendered rectangles so blank space beside a short headline remains an
+    /// ordinary request to focus the editor and place the caret there.
     private func headingLocation(at point: CGPoint) -> Int? {
+        guard !textView.isFirstResponder else { return nil }
+
         let string = textView.textStorage.mutableString
         for heading in foldState.visibleCollapsedHeadings(
             in: string,
             blockStateCache: blockStateCache
-        ) where foldedHeading(heading, contains: point) {
-            return heading.lineRange.location
+        ) {
+            if headlineRects(for: heading).contains(where: { $0.contains(point) }) {
+                return heading.lineRange.location
+            }
+            if foldMarkerGeometry(for: heading)?.hitRect.contains(point) == true {
+                return heading.lineRange.location
+            }
         }
 
         guard let position = textView.closestPosition(to: point) else { return nil }
@@ -427,48 +431,15 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             for: NSRange(location: offset, length: 0)
         )
         guard !foldState.isHidden(lineRange.location),
-              let outlineHeading = OrgFolding.outlineHeading(
+              let heading = foldState.heading(
                   at: lineRange,
                   in: string,
                   blockStateCache: blockStateCache
               ),
-              let markerTextRange = textRange(for: outlineHeading.markerRange) else {
+              headlineRects(for: heading).contains(where: { $0.contains(point) }) else {
             return nil
         }
-
-        let markerRect = textView.firstRect(for: markerTextRange)
-        // Treat the marker as a control in the leading gutter. The extra room
-        // covers the separating whitespace and normal finger imprecision without
-        // claiming the rest of the headline from cursor placement.
-        let hitMaxX = max(
-            Self.minimumExpandedFoldHitWidth,
-            markerRect.maxX + Self.expandedFoldHitSlop
-        )
-        guard markerRect.minY <= point.y,
-              point.y <= markerRect.maxY,
-              point.x <= hitMaxX else {
-            return nil
-        }
-        return outlineHeading.lineRange.location
-    }
-
-    private func foldedHeading(
-        _ heading: OrgFolding.Heading,
-        contains point: CGPoint
-    ) -> Bool {
-        if let markerTextRange = textRange(for: heading.markerRange) {
-            let markerRect = textView.firstRect(for: markerTextRange)
-            if markerRect.minY <= point.y,
-               point.y <= markerRect.maxY,
-               point.x <= markerRect.maxX {
-                return true
-            }
-        }
-
-        if headlineRects(for: heading).contains(where: { $0.contains(point) }) {
-            return true
-        }
-        return foldMarkerGeometry(for: heading)?.hitRect.contains(point) == true
+        return heading.lineRange.location
     }
 
     private func headlineRects(for heading: OrgFolding.Heading) -> [CGRect] {
