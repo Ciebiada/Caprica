@@ -395,9 +395,17 @@ final class FolderFileStore {
                     // A case-insensitive volume sees the destination as the file itself.
                     let temporaryURL = coordinatedDestination
                         .deletingLastPathComponent()
-                        .appending(path: UUID().uuidString, directoryHint: .notDirectory)
+                        .appending(
+                            path: "\(UUID().uuidString).\(fileExtension)",
+                            directoryHint: .notDirectory
+                        )
                     try FileManager.default.moveItem(at: coordinatedSource, to: temporaryURL)
-                    try FileManager.default.moveItem(at: temporaryURL, to: coordinatedDestination)
+                    do {
+                        try FileManager.default.moveItem(at: temporaryURL, to: coordinatedDestination)
+                    } catch {
+                        try? FileManager.default.moveItem(at: temporaryURL, to: coordinatedSource)
+                        throw error
+                    }
                 }
                 coordinator.item(at: coordinatedSource, didMoveTo: coordinatedDestination)
                 result = .success(())

@@ -17,101 +17,38 @@ import UIKit
 enum OrgTheme {
     /// Headings are body-sized, as they are in Org. Depth is carried by colour alone;
     /// only the weight separates a headline from the text under it.
-    ///
-    /// Cached, because this is read once per styled line and rebuilding the descriptor
-    /// is the dearest thing on that path. The content size category it was built for
-    /// is the key, so Dynamic Type changes produce a new font rather than a stale one.
-    static var headingFont: UIFont {
-        let category = UITraitCollection.current.preferredContentSizeCategory
-        if let cachedHeadingFont, cachedHeadingFont.category == category {
-            return cachedHeadingFont.font
-        }
-
-        let body = UIFont.preferredFont(forTextStyle: .body)
-        let font = UIFont(
-            descriptor: body.fontDescriptor.withSymbolicTraits(.traitBold) ?? body.fontDescriptor,
-            size: body.pointSize
-        )
-        cachedHeadingFont = (category, font)
-        return font
-    }
-
-    private static var cachedHeadingFont: (category: UIContentSizeCategory, font: UIFont)?
+    static var headingFont: UIFont { font(with: .traitBold) }
 
     /// Source blocks use the body text's Dynamic Type size, but keep the fixed-width
     /// face Org uses to distinguish code from prose.
-    static var sourceFont: UIFont {
-        let category = UITraitCollection.current.preferredContentSizeCategory
-        if let cachedSourceFont, cachedSourceFont.category == category {
-            return cachedSourceFont.font
-        }
+    static var sourceFont: UIFont { font(monospaced: true) }
 
-        let body = UIFont.preferredFont(forTextStyle: .body)
-        let font = UIFont.monospacedSystemFont(ofSize: body.pointSize, weight: .regular)
-        cachedSourceFont = (category, font)
-        return font
-    }
+    static var boldFont: UIFont { font(with: .traitBold) }
+    static var italicFont: UIFont { font(with: .traitItalic) }
+    static var boldItalicFont: UIFont { font(with: [.traitBold, .traitItalic]) }
+    static var headingItalicFont: UIFont { boldItalicFont }
 
-    private static var cachedSourceFont: (category: UIContentSizeCategory, font: UIFont)?
+    private static var fonts: [String: UIFont] = [:]
 
-    static var boldFont: UIFont {
-        cachedEmphasisFont(trait: .traitBold, cache: &cachedBoldFont)
-    }
-
-    private static var cachedBoldFont: (category: UIContentSizeCategory, font: UIFont)?
-
-    static var italicFont: UIFont {
-        cachedEmphasisFont(trait: .traitItalic, cache: &cachedItalicFont)
-    }
-
-    private static var cachedItalicFont: (category: UIContentSizeCategory, font: UIFont)?
-
-    static var boldItalicFont: UIFont {
-        cachedEmphasisFont(
-            trait: [.traitBold, .traitItalic],
-            cache: &cachedBoldItalicFont
-        )
-    }
-
-    private static var cachedBoldItalicFont: (
-        category: UIContentSizeCategory,
-        font: UIFont
-    )?
-
-    static var headingItalicFont: UIFont {
-        let category = UITraitCollection.current.preferredContentSizeCategory
-        if let cachedHeadingItalicFont, cachedHeadingItalicFont.category == category {
-            return cachedHeadingItalicFont.font
-        }
-
-        let descriptor = headingFont.fontDescriptor.withSymbolicTraits(
-            headingFont.fontDescriptor.symbolicTraits.union(.traitItalic)
-        ) ?? headingFont.fontDescriptor
-        let font = UIFont(descriptor: descriptor, size: headingFont.pointSize)
-        cachedHeadingItalicFont = (category, font)
-        return font
-    }
-
-    private static var cachedHeadingItalicFont: (
-        category: UIContentSizeCategory,
-        font: UIFont
-    )?
-
-    private static func cachedEmphasisFont(
-        trait: UIFontDescriptor.SymbolicTraits,
-        cache: inout (category: UIContentSizeCategory, font: UIFont)?
+    private static func font(
+        with traits: UIFontDescriptor.SymbolicTraits = [],
+        monospaced: Bool = false
     ) -> UIFont {
-        let category = UITraitCollection.current.preferredContentSizeCategory
-        if let cache, cache.category == category {
-            return cache.font
-        }
+        let category = UITraitCollection.current.preferredContentSizeCategory.rawValue
+        let key = "\(category)-\(traits.rawValue)-\(monospaced)"
+        if let font = fonts[key] { return font }
 
         let body = UIFont.preferredFont(forTextStyle: .body)
+        if monospaced {
+            let font = UIFont.monospacedSystemFont(ofSize: body.pointSize, weight: .regular)
+            fonts[key] = font
+            return font
+        }
         let descriptor = body.fontDescriptor.withSymbolicTraits(
-            body.fontDescriptor.symbolicTraits.union(trait)
+            body.fontDescriptor.symbolicTraits.union(traits)
         ) ?? body.fontDescriptor
         let font = UIFont(descriptor: descriptor, size: body.pointSize)
-        cache = (category, font)
+        fonts[key] = font
         return font
     }
 

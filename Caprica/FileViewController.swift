@@ -53,7 +53,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private var pendingShortcut: PendingShortcut?
     private var pendingBlockInvalidationStart: Int?
     private let blockStateCache = OrgBlockParser.Cache()
-    private var textChangedWhileLoading = false
     private let foldState = OrgFolding.State()
     private var lastFoldPresentationWidth: CGFloat?
     private var highlightingSelection: NSRange?
@@ -155,13 +154,9 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        // An empty file is there to be typed into, so bring the keyboard up now:
-        // raising it before the push commits lets UIKit run it as part of the
-        // transition rather than as a second animation part-way through. A file with
-        // contents is there to be read first, so leave it to the reader to tap in.
-        // Only on the way in: coming back from a cancelled swipe shouldn't re-raise a
-        // keyboard the reader has since dismissed.
-        if isMovingToParent, file.isEmpty, textView.text.isEmpty {
+        // Empty files open ready to type. Only do this on the way in so returning
+        // from a cancelled swipe does not reopen a keyboard the reader dismissed.
+        if isMovingToParent, state == .loaded, file.isEmpty, textView.text.isEmpty {
             textView.becomeFirstResponder()
         }
     }
@@ -185,11 +180,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     ) {
         switch state {
         case .loading:
-            // A known-empty file is already usable while UIDocument finishes opening.
-            // Covering it with a loading view would flash a spinner through the push.
-            contentUnavailableConfiguration = file.isEmpty
-                ? nil
-                : UIContentUnavailableConfiguration.loading()
+            contentUnavailableConfiguration = UIContentUnavailableConfiguration.loading()
         case .loaded:
             contentUnavailableConfiguration = nil
         case .failed:
@@ -208,11 +199,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
     private func loadFile() {
         state = .loading
-        textChangedWhileLoading = false
-        // The directory scan has already established that a zero-byte file is empty.
-        // Let it participate in first-responder setup before the push starts instead
-        // of waiting for UIDocument's asynchronous open completion.
-        textView.isEditable = file.isEmpty
+        textView.isEditable = false
         resetPresentationState()
         textView.text = nil
         setNeedsUpdateContentUnavailableConfiguration()
@@ -255,22 +242,13 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             return
         }
 
-        let openedWithUnexpectedContents = file.isEmpty && !document.text.isEmpty
-        if textChangedWhileLoading, document.text.isEmpty {
-            // Opening a local empty file normally completes long before a key can be
-            // pressed. Still, never discard input if the user beats that completion.
-            document.text = textView.text
-            document.updateChangeCount(.done)
-        } else {
-            textView.text = document.text
-            discardEditHistory()
-        }
+        textView.text = document.text
+        discardEditHistory()
         applyInitialFoldVisibility()
-        textChangedWhileLoading = false
         textView.isEditable = true
         state = .loaded
-        if openedWithUnexpectedContents {
-            textView.resignFirstResponder()
+        if file.isEmpty, document.text.isEmpty, view.window != nil {
+            textView.becomeFirstResponder()
         }
         setNeedsUpdateContentUnavailableConfiguration()
     }
@@ -364,7 +342,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             blockStateCache: blockStateCache
         )
         invalidateHighlighting(in: heading.contentRange)
-        textView.textLayoutManager?.ensureLayout(for: textView.bounds)
         updateFoldPresentation()
         return visibility
     }
@@ -627,7 +604,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
     private func refreshFoldPresentationAfterEmphasisChange() {
         guard isViewLoaded, !foldOverlayView.markerOrigins.isEmpty else { return }
-        textView.textLayoutManager?.ensureLayout(for: textView.bounds)
         updateFoldPresentation()
     }
 
@@ -908,10 +884,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         if let pendingBlockInvalidationStart {
             self.pendingBlockInvalidationStart = nil
             invalidateHighlighting(from: pendingBlockInvalidationStart)
-        }
-        if state == .loading {
-            textChangedWhileLoading = true
-            return
         }
         document?.text = textView.text
     }

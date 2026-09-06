@@ -113,12 +113,17 @@ enum OrgHighlighter {
         features: OrgFeatures,
         selectedRange: NSRange?
     ) -> [Style] {
-        if let styles = metadataStyles(inLine: line) {
-            return styles
+        let nsLine = line as NSString
+        if let match = metadataExpression.firstMatch(
+            in: line,
+            range: NSRange(location: 0, length: nsLine.length)
+        ) {
+            return delimiterStyles(inLine: line, prefixRange: match.range(at: 2))
         }
 
-        let headingMarkerRange = headingMatch(inLine: line)?.range(at: 1)
-        var styles = headingStyles(inLine: line)
+        let headingMatch = headingMatch(inLine: line)
+        let headingMarkerRange = headingMatch?.range(at: 1)
+        var styles = headingStyles(match: headingMatch, inLine: line)
         if let markerRange = OrgEditing.checkboxMarkerRange(inLine: line) {
             styles.append(Style(
                 range: markerRange,
@@ -135,40 +140,12 @@ enum OrgHighlighter {
         return styles
     }
 
-    /// Org metadata is useful but secondary to the note itself. Keep its keyword
-    /// and value readable in the secondary label colour while collapsing the `#+`
-    /// sigil, just as block delimiters collapse their structural prefix.
-    private static func metadataStyles(inLine line: String) -> [Style]? {
+    private static func headingStyles(
+        match: NSTextCheckingResult?,
+        inLine line: String
+    ) -> [Style] {
         let nsLine = line as NSString
-        guard let match = metadataExpression.firstMatch(
-            in: line,
-            range: NSRange(location: 0, length: nsLine.length)
-        ) else { return nil }
-
-        var contentLength = nsLine.length
-        while contentLength > 0, [10, 13].contains(nsLine.character(at: contentLength - 1)) {
-            contentLength -= 1
-        }
-        return [
-            Style(
-                range: NSRange(location: 0, length: contentLength),
-                attributes: [.foregroundColor: OrgTheme.blockDelimiterColor]
-            ),
-            Style(
-                range: match.range(at: 2),
-                attributes: [
-                    .font: OrgTheme.hiddenMarkerFont,
-                    .foregroundColor: UIColor.clear
-                ]
-            )
-        ]
-    }
-
-    private static func headingStyles(inLine line: String) -> [Style] {
-        let nsLine = line as NSString
-        guard let match = headingMatch(inLine: line) else {
-            return []
-        }
+        guard let match else { return [] }
 
         // Org colours the whole headline, stars included, by depth.
         var styles = [
