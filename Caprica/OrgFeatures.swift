@@ -23,8 +23,8 @@ nonisolated struct OrgFeatures: Equatable {
     /// the text after a list or heading prefix behave like the start of a sentence.
     var autocapitalization = true
 
-    /// Remove emphasis delimiters from presentation until the selection touches the
-    /// emphasized text. The delimiters remain in the plain-text document throughout.
+    /// Remove emphasis delimiters and Org keyword sigils from presentation until the
+    /// selection touches their markup. The markers remain in the plain-text document.
     var hideEmphasisMarkers = true
 
     /// Everything on, as it is until a config says otherwise.

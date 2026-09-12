@@ -80,6 +80,60 @@ final class OrgHighlightingTests: XCTestCase {
         }
     }
 
+    func testSelectionOnMetadataKeywordRevealsItsSigil() {
+        func sigilIsHidden(at caret: Int) -> Bool {
+            OrgHighlighter.styles(
+                inLine: "#+STARTUP: overview",
+                selectedRange: NSRange(location: caret, length: 0)
+            ).contains {
+                ($0.attributes[.foregroundColor] as? UIColor) == .clear
+            }
+        }
+
+        for caret in 0...10 {
+            XCTAssertFalse(sigilIsHidden(at: caret), "caret: \(caret)")
+        }
+        XCTAssertTrue(sigilIsHidden(at: 11), "the value is outside the keyword markup")
+    }
+
+    func testMetadataSelectionUsesDocumentOffsetsOnALaterParagraph() {
+        let text = "before\n#+STARTUP: overview\n" as NSString
+        let paragraph = text.paragraphRange(for: NSRange(location: 7, length: 0))
+        let cache = OrgBlockParser.Cache()
+
+        let revealed = OrgHighlighter.styles(
+            forParagraph: paragraph,
+            in: text,
+            blockStateCache: cache,
+            selectedRange: NSRange(location: 12, length: 0)
+        )
+        XCTAssertFalse(revealed.contains {
+            ($0.attributes[.foregroundColor] as? UIColor) == .clear
+        })
+
+        let hidden = OrgHighlighter.styles(
+            forParagraph: paragraph,
+            in: text,
+            blockStateCache: cache,
+            selectedRange: NSRange(location: 18, length: 0)
+        )
+        XCTAssertTrue(hidden.contains {
+            ($0.attributes[.foregroundColor] as? UIColor) == .clear
+        })
+    }
+
+    func testDisablingMarkerHidingKeepsMetadataSigilVisible() {
+        var features = OrgFeatures.default
+        features.hideEmphasisMarkers = false
+
+        XCTAssertFalse(OrgHighlighter.styles(
+            inLine: "#+STARTUP: overview",
+            features: features
+        ).contains {
+            ($0.attributes[.foregroundColor] as? UIColor) == .clear
+        })
+    }
+
     func testTaskKeywordsAreColouredButLookalikesAreNot() {
         func keywordColour(_ line: String) -> UIColor? {
             let styles = OrgHighlighter.styles(inLine: line)

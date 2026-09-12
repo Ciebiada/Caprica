@@ -42,7 +42,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             updateAutocapitalization()
             if features.hideEmphasisMarkers != oldValue.hideEmphasisMarkers {
                 invalidateHighlighting()
-                refreshFoldPresentationAfterEmphasisChange()
+                refreshFoldPresentationAfterMarkerChange()
             }
         }
     }
@@ -259,12 +259,12 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
-        updateEmphasisMarkerVisibility(for: textView.selectedRange)
+        updateMarkerVisibility(for: textView.selectedRange)
         updateAutocapitalization()
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
-        updateEmphasisMarkerVisibility(for: nil)
+        updateMarkerVisibility(for: nil)
     }
 
     /// Every caret move lands here, including hardware-keyboard navigation and the
@@ -280,7 +280,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             textView.selectedRange = adjustedSelection
             return
         }
-        updateEmphasisMarkerVisibility(
+        updateMarkerVisibility(
             for: textView.isFirstResponder ? textView.selectedRange : nil
         )
         updateAutocapitalization()
@@ -591,7 +591,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.reloadInputViews()
     }
 
-    private func updateEmphasisMarkerVisibility(for selection: NSRange?) {
+    private func updateMarkerVisibility(for selection: NSRange?) {
         let previousSelection = highlightingSelection
         highlightingSelection = selection
         guard features.hideEmphasisMarkers, previousSelection != selection else { return }
@@ -599,10 +599,10 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         invalidateHighlighting(
             inParagraphsContaining: [previousSelection, selection].compactMap { $0 }
         )
-        refreshFoldPresentationAfterEmphasisChange()
+        refreshFoldPresentationAfterMarkerChange()
     }
 
-    private func refreshFoldPresentationAfterEmphasisChange() {
+    private func refreshFoldPresentationAfterMarkerChange() {
         guard isViewLoaded, !foldOverlayView.markerOrigins.isEmpty else { return }
         updateFoldPresentation()
     }

@@ -118,7 +118,19 @@ enum OrgHighlighter {
             in: line,
             range: NSRange(location: 0, length: nsLine.length)
         ) {
-            return delimiterStyles(inLine: line, prefixRange: match.range(at: 2))
+            let prefixRange = match.range(at: 2)
+            return delimiterStyles(
+                inLine: line,
+                prefixRange: prefixRange,
+                hidePrefix: features.hideEmphasisMarkers && !selection(
+                    selectedRange,
+                    touches: NSRange(
+                        location: prefixRange.location,
+                        length: NSMaxRange(match.range) - prefixRange.location
+                    ),
+                    paragraphLocation: paragraphLocation
+                )
+            )
         }
 
         let headingMatch = headingMatch(inLine: line)
@@ -325,26 +337,33 @@ enum OrgHighlighter {
             && NSMaxRange(selection) >= range.location
     }
 
-    private static func delimiterStyles(inLine line: String, prefixRange: NSRange) -> [Style] {
+    private static func delimiterStyles(
+        inLine line: String,
+        prefixRange: NSRange,
+        hidePrefix: Bool = true
+    ) -> [Style] {
         let nsLine = line as NSString
         var contentLength = nsLine.length
         while contentLength > 0, [10, 13].contains(nsLine.character(at: contentLength - 1)) {
             contentLength -= 1
         }
 
-        return [
+        var styles = [
             Style(
                 range: NSRange(location: 0, length: contentLength),
                 attributes: [.foregroundColor: OrgTheme.blockDelimiterColor]
-            ),
-            Style(
+            )
+        ]
+        if hidePrefix {
+            styles.append(Style(
                 range: prefixRange,
                 attributes: [
                     .font: OrgTheme.hiddenMarkerFont,
                     .foregroundColor: UIColor.clear
                 ]
-            )
-        ]
+            ))
+        }
+        return styles
     }
 
     private static func sourceStyles(inLine line: String) -> [Style] {
