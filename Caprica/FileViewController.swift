@@ -6,6 +6,22 @@
 import UIKit
 
 @MainActor
+private final class OrgTextView: UITextView {
+    var didLayout: (() -> Void)?
+    var foldActions: (() -> [UIAccessibilityCustomAction])?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        didLayout?()
+    }
+
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get { foldActions?() ?? super.accessibilityCustomActions }
+        set { super.accessibilityCustomActions = newValue }
+    }
+}
+
+@MainActor
 final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumentDelegate,
                                 @preconcurrency NSTextContentStorageDelegate,
                                 UIGestureRecognizerDelegate {
@@ -42,7 +58,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             updateAutocapitalization()
             if features.hideEmphasisMarkers != oldValue.hideEmphasisMarkers {
                 invalidateHighlighting()
-                refreshFoldPresentationAfterMarkerChange()
+                textView.setNeedsLayout()
             }
         }
     }
@@ -54,7 +70,8 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private var pendingBlockInvalidationStart: Int?
     private let blockStateCache = OrgBlockParser.Cache()
     private let foldState = OrgFolding.State()
-    private var lastFoldPresentationWidth: CGFloat?
+    private var updatingFoldMarkers = false
+    private var visibleFoldMarkers: [(heading: OrgFolding.Heading, hitRect: CGRect)] = []
     private var highlightingSelection: NSRange?
 
     private lazy var checkboxTapGestureRecognizer = UITapGestureRecognizer(
@@ -67,14 +84,16 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     )
     private let foldOverlayView = FoldOverlayView()
 
-    let textView: UITextView = {
-        let textView = UITextView(usingTextLayoutManager: true)
+    lazy var textView: UITextView = {
+        let textView = OrgTextView(usingTextLayoutManager: true)
         textView.isEditable = false
         textView.alwaysBounceVertical = true
         textView.keyboardDismissMode = .interactive
         textView.font = .preferredFont(forTextStyle: .body)
         textView.adjustsFontForContentSizeCategory = true
         textView.textContainerInset = UIEdgeInsets(top: 16, left: 12, bottom: 16, right: 12)
+        textView.didLayout = { [weak self] in self?.updateFoldMarkers() }
+        textView.foldActions = { [weak self] in self?.foldAccessibilityActions() ?? [] }
         return textView
     }()
 
@@ -132,24 +151,13 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             UITraitUserInterfaceStyle.self
         ]) { (controller: FileViewController, _) in
             controller.invalidateHighlighting()
-            controller.lastFoldPresentationWidth = nil
-            controller.view.setNeedsLayout()
+            controller.textView.setNeedsLayout()
         }
         // TextKit 2 asks its content storage delegate to build a paragraph only when
         // it is about to lay that paragraph out, so styling costs what is on screen
         // rather than what is in the document, and typing needs no styling pass.
         contentStorage?.delegate = self
         loadFile()
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        // Keyboard transitions change only the viewport height and run this method
-        // on every animation frame. Text geometry changes only with width, so do not
-        // rebuild the overlay for those height-only layout passes.
-        guard lastFoldPresentationWidth != textView.bounds.width else { return }
-        lastFoldPresentationWidth = textView.bounds.width
-        updateFoldPresentation()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -342,7 +350,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             blockStateCache: blockStateCache
         )
         invalidateHighlighting(in: heading.contentRange)
-        updateFoldPresentation()
+        textView.setNeedsLayout()
         return visibility
     }
 
@@ -388,15 +396,11 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         guard !textView.isFirstResponder else { return nil }
 
         let string = textView.textStorage.mutableString
-        for heading in foldState.visibleCollapsedHeadings(
-            in: string,
-            blockStateCache: blockStateCache
-        ) {
-            if headlineRects(for: heading).contains(where: { $0.contains(point) }) {
-                return heading.lineRange.location
-            }
-            if foldMarkerGeometry(for: heading)?.hitRect.contains(point) == true {
-                return heading.lineRange.location
+        textView.layoutIfNeeded()
+        for marker in visibleFoldMarkers {
+            if marker.hitRect.contains(point)
+                || headlineRects(for: marker.heading).contains(where: { $0.contains(point) }) {
+                return marker.heading.lineRange.location
             }
         }
 
@@ -509,21 +513,34 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     private func refreshFoldingAfterTextChange() {
-        if let changedRange = foldState.refresh(
+        let changedRange = foldState.refresh(
             in: textView.textStorage.mutableString,
             blockStateCache: blockStateCache
-        ) {
+        )
+        if let changedRange {
             invalidateHighlighting(in: changedRange)
         }
-        updateFoldPresentation()
+        textView.setNeedsLayout()
     }
 
-    private func updateFoldPresentation() {
-        guard isViewLoaded, textView.bounds.height > 0 else { return }
-        // Attribute invalidation and viewport layout are lazy in TextKit 2. Resolve
-        // the visible paragraphs before asking for headline rectangles, otherwise
-        // markers can retain geometry from the pre-folded document.
-        textView.textLayoutManager?.ensureLayout(for: textView.bounds)
+    /// Runs after UITextView lays out its viewport, including body wrapping,
+    /// scrolling and marker visibility changes. Only on-screen headings need rects.
+    private func updateFoldMarkers() {
+        guard isViewLoaded, textView.bounds.height > 0, !updatingFoldMarkers else { return }
+        updatingFoldMarkers = true
+        defer { updatingFoldMarkers = false }
+        visibleFoldMarkers = []
+        guard foldState.hasFoldMarkers,
+              let layoutManager = textView.textLayoutManager,
+              let contentManager = layoutManager.textContentManager,
+              let viewport = layoutManager.textViewportLayoutController.viewportRange else {
+            foldOverlayView.markerOrigins = []
+            return
+        }
+        let viewportRange = NSRange(
+            location: contentManager.offset(from: contentManager.documentRange.location, to: viewport.location),
+            length: contentManager.offset(from: viewport.location, to: viewport.endLocation)
+        )
         let overlaySize = CGSize(
             width: max(textView.bounds.width, textView.contentSize.width),
             height: max(textView.bounds.height, textView.contentSize.height)
@@ -536,26 +553,28 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
         let string = textView.textStorage.mutableString
         var markerOrigins: [CGPoint] = []
-        var accessibilityActions: [UIAccessibilityCustomAction] = []
         for heading in foldState.visibleFoldableHeadings(
             in: string,
-            blockStateCache: blockStateCache
+            blockStateCache: blockStateCache,
+            intersecting: viewportRange
         ) {
             let visibility = foldState.visibility(of: heading)
             if visibility.showsFoldMarker,
                let geometry = foldMarkerGeometry(for: heading) {
                 markerOrigins.append(geometry.origin)
+                visibleFoldMarkers.append((heading, geometry.hitRect))
             }
-            accessibilityActions.append(
-                foldAccessibilityAction(
-                    for: heading,
-                    in: string,
-                    visibility: visibility
-                )
-            )
         }
         foldOverlayView.markerOrigins = markerOrigins
-        textView.accessibilityCustomActions = accessibilityActions
+    }
+
+    /// UIKit asks for actions when needed. Build them from current offsets so body
+    /// edits cannot leave actions pointing at the old location of a heading.
+    private func foldAccessibilityActions() -> [UIAccessibilityCustomAction] {
+        let string = textView.textStorage.mutableString
+        return foldState.visibleFoldableHeadings(in: string, blockStateCache: blockStateCache).map {
+            foldAccessibilityAction(for: $0, in: string, visibility: foldState.visibility(of: $0))
+        }
     }
 
     private func textRange(for range: NSRange) -> UITextRange? {
@@ -599,12 +618,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         invalidateHighlighting(
             inParagraphsContaining: [previousSelection, selection].compactMap { $0 }
         )
-        refreshFoldPresentationAfterMarkerChange()
-    }
-
-    private func refreshFoldPresentationAfterMarkerChange() {
-        guard isViewLoaded, !foldOverlayView.markerOrigins.isEmpty else { return }
-        updateFoldPresentation()
+        textView.setNeedsLayout()
     }
 
     func textView(
@@ -782,8 +796,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         pendingShortcut = nil
         pendingBlockInvalidationStart = nil
         textView.undoManager?.removeAllActions()
-        lastFoldPresentationWidth = nil
-        view.setNeedsLayout()
+        textView.setNeedsLayout()
     }
 
     private func resetPresentationState() {
@@ -791,7 +804,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         foldState.reset()
         highlightingSelection = nil
         foldOverlayView.markerOrigins = []
-        textView.accessibilityCustomActions = []
+        visibleFoldMarkers = []
     }
 
     private func applyInitialFoldVisibility() {
@@ -800,8 +813,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             blockStateCache: blockStateCache
         )
         invalidateHighlighting()
-        lastFoldPresentationWidth = nil
-        view.setNeedsLayout()
+        textView.setNeedsLayout()
     }
 
     func textContentStorage(
@@ -867,6 +879,11 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             )
             let validRange = NSIntersectionRange(paragraphRange, documentRange)
             if validRange.length > 0,
+               string.rangeOfCharacter(
+                    from: CharacterSet(charactersIn: "*/_+=~#"),
+                    options: [],
+                    range: validRange
+               ).location != NSNotFound,
                !paragraphRanges.contains(where: { NSEqualRanges($0, validRange) }) {
                 paragraphRanges.append(validRange)
             }
@@ -931,12 +948,21 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     private func prepareTextChange(replacing range: NSRange, with replacement: String) {
-        foldState.prepareForEdit(replacing: range, with: replacement)
         let string = textView.textStorage.mutableString
         let impact = OrgBlockParser.editImpact(
             in: string,
             replacing: range,
             with: replacement
+        )
+        let structureChanged = impact.delimitersChanged || OrgFolding.editChangesStructure(
+            in: string,
+            replacing: range,
+            with: replacement
+        )
+        foldState.prepareForEdit(
+            replacing: range,
+            with: replacement,
+            structureChanged: structureChanged
         )
         pendingBlockInvalidationStart = impact.delimitersChanged
             ? impact.paragraphStart

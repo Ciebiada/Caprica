@@ -70,7 +70,7 @@ final class FolderFileStore {
         var baseName: String { url.deletingPathExtension().lastPathComponent }
     }
 
-    enum State {
+    enum State: Equatable {
         case loading
         case needsFolder
         case folderUnavailable
@@ -100,13 +100,17 @@ final class FolderFileStore {
     var onStateChange: ((State) -> Void)?
 
     private var state: State = .loading {
-        didSet { onStateChange?(state) }
+        didSet {
+            if state != oldValue { onStateChange?(state) }
+        }
     }
 
     private static let bookmarkKey = "selectedFolderBookmark"
     private var folderURL: URL?
     private var presenter: DirectoryChangePresenter?
     private var generation = 0
+    private var refreshInProgress = false
+    private var refreshRequested = false
 
     deinit {
         if let presenter {
@@ -148,8 +152,12 @@ final class FolderFileStore {
             state = .needsFolder
             return
         }
+        guard !refreshInProgress else {
+            refreshRequested = true
+            return
+        }
 
-        generation += 1
+        refreshInProgress = true
         let currentGeneration = generation
         let presenter = presenter
         if case .available = state {
@@ -163,12 +171,19 @@ final class FolderFileStore {
                 Self.readFiles(in: folderURL, presenter: presenter)
             }.value
 
-            guard let self, currentGeneration == generation else { return }
-            switch result {
-            case let .success(files):
-                state = .available(files)
-            case .failure:
-                state = .folderUnavailable
+            guard let self else { return }
+            refreshInProgress = false
+            if currentGeneration == generation {
+                switch result {
+                case let .success(files):
+                    state = .available(files)
+                case .failure:
+                    state = .folderUnavailable
+                }
+            }
+            if refreshRequested {
+                refreshRequested = false
+                refresh()
             }
         }
     }
@@ -297,6 +312,7 @@ final class FolderFileStore {
 
     private func releaseCurrentFolder() {
         generation += 1
+        refreshRequested = false
         if let presenter {
             NSFileCoordinator.removeFilePresenter(presenter)
             self.presenter = nil

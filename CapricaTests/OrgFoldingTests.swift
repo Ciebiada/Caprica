@@ -34,14 +34,25 @@ final class OrgFoldingTests: XCTestCase {
         )
     }
 
-    func testLeafAndWhitespaceOnlyHeadingsAreNotFoldable() {
-        for text in ["* Leaf", "* Empty\n", "* Empty\n  \n* Peer"] {
+    func testLeafHeadingsAreNotFoldable() {
+        for text in ["* Leaf", "* Empty\n"] {
             XCTAssertNil(OrgFolding.heading(
                 at: 0,
                 in: text as NSString,
                 blockStateCache: OrgBlockParser.Cache()
             ), text)
         }
+    }
+
+    func testWhitespaceBodyCanBeFoldedWithoutScanningItsContents() throws {
+        let text = "* Empty\n  \n* Peer" as NSString
+        let heading = try XCTUnwrap(OrgFolding.heading(
+            at: 0,
+            in: text,
+            blockStateCache: OrgBlockParser.Cache()
+        ))
+
+        XCTAssertEqual(text.substring(with: heading.contentRange), "  \n")
     }
 
     func testLeafIsStillAnOutlineHeading() throws {
@@ -143,7 +154,7 @@ final class OrgFoldingTests: XCTestCase {
         )
         let edited = "XBefore\n* Heading\nBody" as NSString
         cache.reset()
-        _ = state.refresh(in: edited, blockStateCache: cache)
+        XCTAssertNil(state.refresh(in: edited, blockStateCache: cache))
 
         let movedHeading = try XCTUnwrap(state.visibleCollapsedHeadings(
             in: edited,
@@ -151,6 +162,168 @@ final class OrgFoldingTests: XCTestCase {
         ).first)
         XCTAssertEqual(movedHeading.lineRange.location, heading.lineRange.location + 1)
         XCTAssertTrue(state.isHidden(movedHeading.contentRange.location))
+    }
+
+    func testOrdinaryEditKeepsTheParsedOutline() {
+        let text = NSMutableString(string: (1...1_000).map {
+            "* Heading \($0)\nBody"
+        }.joined(separator: "\n"))
+        let cache = OrgBlockParser.Cache()
+        let state = OrgFolding.State()
+        XCTAssertEqual(
+            state.visibleFoldableHeadings(in: text, blockStateCache: cache).count,
+            1_000
+        )
+        let scans = cache.scannedParagraphs
+        let range = text.range(of: "Body")
+
+        state.prepareForEdit(
+            replacing: range,
+            with: "Text",
+            structureChanged: false
+        )
+        text.replaceCharacters(in: range, with: "Text")
+
+        XCTAssertEqual(
+            state.visibleFoldableHeadings(in: text, blockStateCache: cache).count,
+            1_000
+        )
+        XCTAssertEqual(cache.scannedParagraphs, scans)
+    }
+
+    func testEditStructureDetectionOnlyInvalidatesSyntaxChanges() {
+        let text = "* Heading\nBody" as NSString
+
+        XCTAssertFalse(OrgFolding.editChangesStructure(
+            in: text,
+            replacing: NSRange(location: 3, length: 1),
+            with: "x"
+        ))
+        XCTAssertTrue(OrgFolding.editChangesStructure(
+            in: text,
+            replacing: NSRange(location: 0, length: 1),
+            with: ""
+        ))
+        XCTAssertTrue(OrgFolding.editChangesStructure(
+            in: text,
+            replacing: NSRange(location: 9, length: 0),
+            with: "\n"
+        ))
+    }
+
+    func testRepeatedInsertionsAndDeletionsKeepOutlineOffsetsCurrent() {
+        let text = NSMutableString(string: "* First\nBody\n** Child\nChild body\n* Last\nBody")
+        let state = OrgFolding.State()
+        let cache = OrgBlockParser.Cache()
+        _ = state.visibleFoldableHeadings(in: text, blockStateCache: cache)
+        let scans = cache.scannedParagraphs
+        let insertionLocation = text.range(of: "Body").location
+
+        for index in 0..<100 {
+            let range = NSRange(location: insertionLocation, length: index % 2)
+            let replacement = index % 2 == 0 ? "x" : ""
+            state.prepareForEdit(replacing: range, with: replacement, structureChanged: false)
+            text.replaceCharacters(in: range, with: replacement)
+        }
+
+        XCTAssertEqual(
+            state.visibleFoldableHeadings(in: text, blockStateCache: cache),
+            OrgFolding.State().visibleFoldableHeadings(in: text, blockStateCache: OrgBlockParser.Cache())
+        )
+        XCTAssertEqual(cache.scannedParagraphs, scans)
+    }
+
+    func testOrdinaryEditsPreserveEveryStartupVisibilityMode() {
+        for mode in ["overview", "content", "show2levels", "show3levels", "show4levels", "show5levels", "showall", "showeverything"] {
+            let text = NSMutableString(string: """
+            #+STARTUP: \(mode)
+            * Parent
+            Body
+            ** Child
+            Child body
+            ***** Deep
+            Deep body
+            * Peer
+            Peer body
+            """)
+            let state = OrgFolding.State()
+            let cache = OrgBlockParser.Cache()
+            state.applyInitialVisibility(in: text, blockStateCache: cache)
+            let range = NSRange(location: text.range(of: "Parent").location + 2, length: 0)
+            state.prepareForEdit(replacing: range, with: "😀", structureChanged: false)
+            text.replaceCharacters(in: range, with: "😀")
+            XCTAssertNil(state.refresh(in: text, blockStateCache: cache), mode)
+
+            let fresh = OrgFolding.State()
+            let freshCache = OrgBlockParser.Cache()
+            fresh.applyInitialVisibility(in: text, blockStateCache: freshCache)
+            XCTAssertEqual(
+                state.visibleFoldableHeadings(in: text, blockStateCache: cache),
+                fresh.visibleFoldableHeadings(in: text, blockStateCache: freshCache),
+                mode
+            )
+            for location in 0...text.length {
+                XCTAssertEqual(state.isHidden(location), fresh.isHidden(location), "\(mode): \(location)")
+            }
+        }
+    }
+
+    func testReplacingAWholeHeadlineKeepsItsFoldAndShiftedBody() throws {
+        let text = NSMutableString(string: "* Old title\nBody\n* Peer\nOther body")
+        let cache = OrgBlockParser.Cache()
+        let state = OrgFolding.State()
+        let heading = try XCTUnwrap(state.heading(at: 0, in: text, blockStateCache: cache))
+        state.collapse(heading)
+        _ = state.refresh(in: text, blockStateCache: cache)
+        let replacement = "* New"
+        let structural = OrgFolding.editChangesStructure(in: text, replacing: heading.headlineRange, with: replacement)
+        XCTAssertFalse(structural)
+        state.prepareForEdit(replacing: heading.headlineRange, with: replacement, structureChanged: structural)
+        text.replaceCharacters(in: heading.headlineRange, with: replacement)
+
+        XCTAssertNil(state.refresh(in: text, blockStateCache: cache))
+        let updated = try XCTUnwrap(state.heading(at: 0, in: text, blockStateCache: cache))
+        XCTAssertEqual(state.visibility(of: updated), .folded)
+        XCTAssertTrue(state.isHidden(text.range(of: "Body").location))
+        XCTAssertFalse(state.isHidden(text.range(of: "* Peer").location))
+    }
+
+    func testViewportQueryIncludesPartiallyVisibleHeadingsAndExcludesOffscreenOnes() {
+        let text = "* First\nBody\n* Second\nBody\n* Third\nBody" as NSString
+        let range = text.range(of: "Second")
+        let state = OrgFolding.State()
+        let headings = state.visibleFoldableHeadings(
+            in: text,
+            blockStateCache: OrgBlockParser.Cache(),
+            intersecting: range
+        )
+        XCTAssertEqual(headings.count, 1)
+        XCTAssertEqual(headings.first.map { text.substring(with: $0.headlineRange) }, "* Second")
+    }
+
+    func testSelectionChecksRespectHiddenRangeBoundariesAndDocumentEnd() throws {
+        let text = "* First\nBody\n* Second\nBody" as NSString
+        let state = OrgFolding.State()
+        let cache = OrgBlockParser.Cache()
+        let headings = state.visibleFoldableHeadings(in: text, blockStateCache: cache)
+        for heading in headings { state.collapse(heading) }
+        _ = state.refresh(in: text, blockStateCache: cache)
+        for heading in headings {
+            for location in [heading.contentRange.location, NSMaxRange(heading.contentRange)] {
+                let selection = NSRange(location: location, length: 0)
+                XCTAssertEqual(
+                    state.selectionOutsideCollapsedContent(selection, in: text, blockStateCache: cache),
+                    OrgFolding.selectionAfterFolding(selection, heading: heading)
+                )
+            }
+        }
+        let visible = NSRange(location: 0, length: headings[0].headlineRange.length)
+        XCTAssertEqual(state.selectionOutsideCollapsedContent(visible, in: text, blockStateCache: cache), visible)
+        let crossing = NSRange(location: 0, length: headings[1].headlineRange.location)
+        XCTAssertEqual(
+            state.selectionOutsideCollapsedContent(crossing, in: text, blockStateCache: cache).location,
+            NSMaxRange(headings[0].headlineRange)
+        )
     }
 
     func testFoldStateClampsSelectionsOutOfCollapsedContent() throws {

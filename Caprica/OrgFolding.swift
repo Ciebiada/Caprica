@@ -35,16 +35,18 @@ enum OrgFolding {
     }
 
     struct OutlineHeading {
-        let lineRange: NSRange
-        let markerRange: NSRange
+        var lineRange: NSRange
+        let level: Int
+        let hasLineBreak: Bool
 
-        var level: Int { markerRange.length }
+        var markerRange: NSRange { NSRange(location: lineRange.location, length: level) }
     }
 
     private struct Outline {
         let headings: [OutlineHeading]
         let documentLength: Int
         private let indicesByLocation: [Int: Int]
+        private let subtreeEnds: [Int]
 
         init(headings: [OutlineHeading], documentLength: Int) {
             self.headings = headings
@@ -52,6 +54,17 @@ enum OrgFolding {
             indicesByLocation = Dictionary(uniqueKeysWithValues: headings.indices.map {
                 (headings[$0].lineRange.location, $0)
             })
+            var ends = Array(repeating: documentLength, count: headings.count)
+            var stack: [Int] = []
+            for index in headings.indices {
+                while let previous = stack.last,
+                      headings[previous].level >= headings[index].level {
+                    ends[previous] = headings[index].lineRange.location
+                    stack.removeLast()
+                }
+                stack.append(index)
+            }
+            subtreeEnds = ends
         }
 
         func index(at location: Int) -> Int? {
@@ -60,11 +73,26 @@ enum OrgFolding {
 
         func range(at index: Int) -> NSRange {
             let heading = headings[index]
-            let end = headings[(index + 1)...].first { $0.level <= heading.level }?
-                .lineRange.location ?? documentLength
             return NSRange(
                 location: heading.lineRange.location,
-                length: end - heading.lineRange.location
+                length: subtreeEnds[index] - heading.lineRange.location
+            )
+        }
+
+        func shifted(replacing range: NSRange, by delta: Int) -> Outline {
+            guard delta != 0 else { return self }
+            return Outline(
+                headings: headings.map { heading in
+                    var heading = heading
+                    if NSMaxRange(range) <= heading.lineRange.location {
+                        heading.lineRange.location += delta
+                    } else if range.location < NSMaxRange(heading.lineRange)
+                        || (!heading.hasLineBreak && range.location == NSMaxRange(heading.lineRange)) {
+                        heading.lineRange.length += delta
+                    }
+                    return heading
+                },
+                documentLength: documentLength + delta
             )
         }
 
@@ -81,6 +109,24 @@ enum OrgFolding {
                 }
             }
             return children
+        }
+
+        func indices(intersecting range: NSRange) -> Range<Int> {
+            var lower = 0
+            var upper = headings.count
+            while lower < upper {
+                let middle = lower + (upper - lower) / 2
+                if NSMaxRange(headings[middle].lineRange) <= range.location {
+                    lower = middle + 1
+                } else {
+                    upper = middle
+                }
+            }
+            var end = lower
+            while end < headings.count, headings[end].lineRange.location < NSMaxRange(range) {
+                end += 1
+            }
+            return lower..<end
         }
     }
 
@@ -112,8 +158,12 @@ enum OrgFolding {
         /// SHOWnLEVELS view and sibling branches hidden while revealing a directive.
         private var concealedRanges: [NSRange] = []
         private var hiddenRanges: [NSRange] = []
-        private var headingCache: [Int: Heading] = [:]
         private var outlineCache: Outline?
+        private var hiddenRangesNeedRefresh = false
+
+        var hasFoldMarkers: Bool {
+            !collapsedLocations.isEmpty || !sectionCollapsedLocations.isEmpty
+        }
 
         func reset() {
             collapsedLocations = []
@@ -121,42 +171,67 @@ enum OrgFolding {
             childrenLocations = []
             concealedRanges = []
             hiddenRanges = []
-            headingCache = [:]
             outlineCache = nil
+            hiddenRangesNeedRefresh = false
         }
 
-        /// Keeps folds attached to headings shifted by an edit and discards parsed
-        /// boundaries that describe the pre-edit text.
-        func prepareForEdit(replacing range: NSRange, with replacement: String) {
-            headingCache = [:]
-            outlineCache = nil
+        /// Keeps cached outline and folding offsets when an edit cannot alter Org
+        /// structure. Structural edits discard the outline and rebuild it once.
+        func prepareForEdit(
+            replacing range: NSRange,
+            with replacement: String,
+            structureChanged: Bool = true
+        ) {
             let delta = replacement.utf16.count - range.length
+            if structureChanged {
+                outlineCache = nil
+                hiddenRangesNeedRefresh = true
+            } else {
+                outlineCache = outlineCache?.shifted(replacing: range, by: delta)
+            }
+            // Replacing a whole headline while preserving its stars keeps its fold.
+            let headingEditRange = structureChanged
+                ? range
+                : NSRange(location: NSMaxRange(range), length: 0)
             collapsedLocations = shifted(
                 collapsedLocations,
-                replacing: range,
+                replacing: headingEditRange,
                 by: delta
             )
             sectionCollapsedLocations = shifted(
                 sectionCollapsedLocations,
-                replacing: range,
+                replacing: headingEditRange,
                 by: delta
             )
             childrenLocations = shifted(
                 childrenLocations,
-                replacing: range,
+                replacing: headingEditRange,
                 by: delta
             )
-            concealedRanges = concealedRanges.compactMap { concealedRange in
-                if NSMaxRange(range) <= concealedRange.location {
-                    return NSRange(
-                        location: concealedRange.location + delta,
-                        length: concealedRange.length
-                    )
+            if structureChanged {
+                concealedRanges.removeAll {
+                    range.location < NSMaxRange($0) && NSMaxRange(range) > $0.location
                 }
-                if range.location >= NSMaxRange(concealedRange) {
-                    return concealedRange
+            }
+            concealedRanges = shifted(concealedRanges, replacing: range, by: delta)
+            hiddenRanges = shifted(hiddenRanges, replacing: range, by: delta)
+        }
+
+        private func shifted(
+            _ ranges: [NSRange],
+            replacing editRange: NSRange,
+            by delta: Int
+        ) -> [NSRange] {
+            ranges.compactMap { range in
+                if NSMaxRange(editRange) <= range.location {
+                    return NSRange(location: range.location + delta, length: range.length)
                 }
-                return nil
+                if editRange.location >= NSMaxRange(range) { return range }
+                let start = min(range.location, editRange.location)
+                let end = NSMaxRange(range) >= NSMaxRange(editRange)
+                    ? NSMaxRange(range) + delta
+                    : editRange.location
+                return end > start ? NSRange(location: start, length: end - start) : nil
             }
         }
 
@@ -186,10 +261,37 @@ enum OrgFolding {
         }
 
         func isHidden(_ location: Int) -> Bool {
-            hiddenRanges.contains { NSLocationInRange(location, $0) }
+            guard let range = hiddenRange(atOrAfter: location) else { return false }
+            return range.location <= location
+        }
+
+        private func hiddenRange(atOrAfter location: Int) -> NSRange? {
+            var lower = 0
+            var upper = hiddenRanges.count
+            while lower < upper {
+                let middle = lower + (upper - lower) / 2
+                if NSMaxRange(hiddenRanges[middle]) <= location {
+                    lower = middle + 1
+                } else {
+                    upper = middle
+                }
+            }
+            return lower < hiddenRanges.count ? hiddenRanges[lower] : nil
+        }
+
+        private func intersectsHiddenContent(_ selection: NSRange, documentLength: Int) -> Bool {
+            if selection.length == 0 {
+                return isHidden(selection.location)
+                    || (selection.location == documentLength
+                        && hiddenRanges.last.map(NSMaxRange) == documentLength)
+            }
+            return hiddenRange(atOrAfter: selection.location).map {
+                $0.location < NSMaxRange(selection)
+            } ?? false
         }
 
         func collapse(_ heading: Heading) {
+            hiddenRangesNeedRefresh = true
             childrenLocations.remove(heading.lineRange.location)
             sectionCollapsedLocations.remove(heading.lineRange.location)
             collapsedLocations.insert(heading.lineRange.location)
@@ -202,6 +304,7 @@ enum OrgFolding {
             blockStateCache: OrgBlockParser.Cache
         ) {
             reset()
+            hiddenRangesNeedRefresh = true
             let initialVisibility = OrgFolding.initialVisibility(
                 in: string,
                 blockStateCache: blockStateCache
@@ -362,21 +465,12 @@ enum OrgFolding {
             in string: NSString,
             blockStateCache: OrgBlockParser.Cache
         ) -> Heading? {
-            if let cached = headingCache[lineRange.location] {
-                return cached
-            }
             let outline = outline(in: string, blockStateCache: blockStateCache)
             guard let index = outline.index(at: lineRange.location),
-                  outline.headings[index].lineRange == lineRange,
-                  let heading = OrgFolding.heading(
-                      at: index,
-                      in: outline,
-                      string: string
-                  ) else {
+                  outline.headings[index].lineRange == lineRange else {
                 return nil
             }
-            headingCache[lineRange.location] = heading
-            return heading
+            return OrgFolding.heading(at: index, in: outline, string: string)
         }
 
         func heading(
@@ -384,16 +478,9 @@ enum OrgFolding {
             in string: NSString,
             blockStateCache: OrgBlockParser.Cache
         ) -> Heading? {
-            guard location >= 0, location < string.length else { return nil }
-            let lineRange = string.lineRange(
-                for: NSRange(location: location, length: 0)
-            )
-            guard lineRange.location == location else { return nil }
-            return heading(
-                at: lineRange,
-                in: string,
-                blockStateCache: blockStateCache
-            )
+            let outline = outline(in: string, blockStateCache: blockStateCache)
+            guard let index = outline.index(at: location) else { return nil }
+            return OrgFolding.heading(at: index, in: outline, string: string)
         }
 
         func visibleCollapsedHeadings(
@@ -444,15 +531,15 @@ enum OrgFolding {
 
         func visibleFoldableHeadings(
             in string: NSString,
-            blockStateCache: OrgBlockParser.Cache
+            blockStateCache: OrgBlockParser.Cache,
+            intersecting range: NSRange? = nil
         ) -> [Heading] {
-            outline(in: string, blockStateCache: blockStateCache).headings.compactMap {
-                guard !isHidden($0.lineRange.location) else { return nil }
-                return heading(
-                    at: $0.lineRange,
-                    in: string,
-                    blockStateCache: blockStateCache
-                )
+            let outline = outline(in: string, blockStateCache: blockStateCache)
+            let indices = range.map { outline.indices(intersecting: $0) } ?? outline.headings.indices
+            return indices.compactMap { index in
+                let lineRange = outline.headings[index].lineRange
+                guard !isHidden(lineRange.location) else { return nil }
+                return OrgFolding.heading(at: index, in: outline, string: string)
             }
         }
 
@@ -503,6 +590,12 @@ enum OrgFolding {
             in string: NSString,
             blockStateCache: OrgBlockParser.Cache
         ) -> (heading: Heading, adjusted: NSRange)? {
+            // Most caret moves stay in visible text. Only resolve fold owners when
+            // the selection actually intersects a hidden range.
+            guard hiddenRangesNeedRefresh
+                || intersectsHiddenContent(selectedRange, documentLength: string.length) else {
+                return nil
+            }
             for location in collapsedLocations.sorted() {
                 guard !isHidden(location), let heading = heading(
                     at: location,
@@ -543,6 +636,7 @@ enum OrgFolding {
             in string: NSString,
             blockStateCache: OrgBlockParser.Cache
         ) -> NSRange? {
+            guard hiddenRangesNeedRefresh else { return nil }
             let oldRanges = hiddenRanges
             var validChildrenLocations: Set<Int> = []
 
@@ -613,6 +707,7 @@ enum OrgFolding {
 
             collapsedLocations = validLocations
             hiddenRanges = Self.merged(ranges)
+            hiddenRangesNeedRefresh = false
             guard hiddenRanges != oldRanges else { return nil }
 
             let changedRanges = oldRanges + hiddenRanges
@@ -624,6 +719,7 @@ enum OrgFolding {
         }
 
         private func clearVisibility(in heading: Heading) {
+            hiddenRangesNeedRefresh = true
             clearCollapsedLocations(in: heading, includingHeading: true)
             let start = heading.lineRange.location
             let end = NSMaxRange(heading.contentRange)
@@ -811,11 +907,7 @@ enum OrgFolding {
             }
             let children = outline.directChildren(of: parentIndex)
             return (children.isEmpty == false, children.compactMap {
-                heading(
-                    at: outline.headings[$0].lineRange,
-                    in: string,
-                    blockStateCache: blockStateCache
-                )
+                OrgFolding.heading(at: $0, in: outline, string: string)
             })
         }
 
@@ -988,8 +1080,8 @@ enum OrgFolding {
     }
 
     /// Returns the heading beginning at `lineRange`, together with the part of its
-    /// subtree that should disappear when it is folded. Empty/whitespace-only
-    /// subtrees are not foldable because folding them would have no visible effect.
+    /// subtree that should disappear when it is folded. A heading needs at least
+    /// one character of body or a child heading to fold.
     static func heading(
         at lineRange: NSRange,
         in string: NSString,
@@ -999,6 +1091,35 @@ enum OrgFolding {
         guard let index = outline.index(at: lineRange.location),
               outline.headings[index].lineRange == lineRange else { return nil }
         return heading(at: index, in: outline, string: string)
+    }
+
+    static func editChangesStructure(
+        in string: NSString,
+        replacing range: NSRange,
+        with replacement: String
+    ) -> Bool {
+        guard range.location <= string.length, NSMaxRange(range) <= string.length else {
+            return true
+        }
+        let removed = string.substring(with: range)
+        if removed.contains("\n") || removed.contains("\r")
+            || replacement.contains("\n") || replacement.contains("\r") {
+            return true
+        }
+
+        let lineRange = string.lineRange(for: range)
+        let oldLine = string.substring(with: lineRange)
+        let newLine = NSMutableString(string: oldLine)
+        newLine.replaceCharacters(
+            in: NSRange(
+                location: range.location - lineRange.location,
+                length: range.length
+            ),
+            with: replacement
+        )
+        let oldMarker = headingMarkerRange(inLine: oldLine)
+        let newMarker = headingMarkerRange(inLine: newLine as String)
+        return oldMarker != newMarker
     }
 
     private static func heading(
@@ -1025,11 +1146,7 @@ enum OrgFolding {
             location: contentStart,
             length: contentEnd - contentStart
         )
-        guard contentRange.length > 0,
-              string.substring(with: contentRange)
-                  .contains(where: { !$0.isWhitespace }) else {
-            return nil
-        }
+        guard contentRange.length > 0 else { return nil }
 
         return Heading(
             lineRange: lineRange,
@@ -1059,10 +1176,8 @@ enum OrgFolding {
         }
         return OutlineHeading(
             lineRange: lineRange,
-            markerRange: NSRange(
-                location: lineRange.location + markerRange.location,
-                length: markerRange.length
-            )
+            level: markerRange.length,
+            hasLineBreak: [10, 13].contains(string.character(at: NSMaxRange(lineRange) - 1))
         )
     }
 

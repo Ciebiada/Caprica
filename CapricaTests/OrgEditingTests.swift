@@ -4,6 +4,48 @@ import UIKit
 
 @MainActor
 final class OrgEditingTests: XCTestCase {
+    func testBodyWrappingMovesFoldMarkerAndKeepsAccessibilityActionCurrent() async throws {
+        let initialText = "* First\nBody\n* Second\nSecond body"
+        let url = try makeTemporaryFile(contents: initialText)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let loaded = await eventually { controller.textView.text == initialText }
+        XCTAssertTrue(loaded)
+        let textView = controller.textView
+        let secondLocation = (initialText as NSString).range(of: "* Second").location
+        XCTAssertEqual(controller.toggleFold(at: secondLocation), .folded)
+        window.layoutIfNeeded()
+        textView.layoutIfNeeded()
+        let overlay = try XCTUnwrap(textView.subviews.compactMap { $0 as? FoldOverlayView }.first)
+        let originalMarker = try XCTUnwrap(overlay.markerOrigins.first)
+        XCTAssertTrue(textView.accessibilityCustomActions?.contains { $0.name.hasPrefix("Expand Second") } == true)
+
+        let range = NSRange(location: (initialText as NSString).range(of: "Body").location, length: 0)
+        let insertion = String(repeating: "wrapping words ", count: 12)
+        textView.selectedRange = range
+        XCTAssertTrue(controller.textView(textView, shouldChangeTextIn: range, replacementText: insertion))
+        textView.textStorage.replaceCharacters(in: range, with: insertion)
+        textView.selectedRange = NSRange(location: range.location + insertion.utf16.count, length: 0)
+        controller.textViewDidChange(textView)
+        textView.layoutIfNeeded()
+
+        let movedMarker = try XCTUnwrap(overlay.markerOrigins.first)
+        XCTAssertGreaterThan(movedMarker.y, originalMarker.y)
+        let action = try XCTUnwrap(textView.accessibilityCustomActions?.first { $0.name.hasPrefix("Expand Second") })
+        XCTAssertTrue(action.actionHandler?(action) == true)
+        XCTAssertEqual(controller.toggleFold(at: secondLocation + insertion.utf16.count), .folded)
+        if let document = controller.document {
+            let closed = await document.close()
+            XCTAssertTrue(closed)
+        }
+    }
+
     func testCheckboxMarkerRangeCoversOnlyTheThreeCharacterCell() {
         let cases: [(String, NSRange?)] = [
             ("- [ ] Open", NSRange(location: 2, length: 3)),
