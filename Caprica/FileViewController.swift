@@ -84,6 +84,48 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     )
     private let foldOverlayView = FoldOverlayView()
 
+    private static let keyboardToolbarHeight: CGFloat = 44
+    private static let keyboardToolbarSpacing: CGFloat = 8
+
+    private lazy var keyboardToolbar: UIVisualEffectView = {
+        let glass = UIGlassEffect(style: .regular)
+        glass.isInteractive = true
+        let bar = UIVisualEffectView(effect: glass)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.layer.cornerRadius = 22
+        bar.clipsToBounds = true
+        bar.isHidden = true
+
+        let scrollView = UIScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.alwaysBounceHorizontal = true
+        scrollView.isDirectionalLockEnabled = true
+        bar.contentView.addSubview(scrollView)
+
+        let placeholder = UIButton(type: .system)
+        placeholder.translatesAutoresizingMaskIntoConstraints = false
+        placeholder.setImage(UIImage(systemName: "list.bullet"), for: .normal)
+        placeholder.tintColor = .label
+        placeholder.accessibilityLabel = "List"
+        placeholder.addAction(UIAction { _ in }, for: .primaryActionTriggered)
+        scrollView.addSubview(placeholder)
+
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: bar.contentView.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: bar.contentView.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: bar.contentView.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bar.contentView.bottomAnchor),
+            placeholder.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 8),
+            placeholder.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -8),
+            placeholder.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            placeholder.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            placeholder.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
+            placeholder.widthAnchor.constraint(equalToConstant: 44)
+        ])
+        return bar
+    }()
+
     lazy var textView: UITextView = {
         let textView = OrgTextView(usingTextLayoutManager: true)
         textView.isEditable = false
@@ -112,6 +154,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         containerView.backgroundColor = .systemBackground
         textView.translatesAutoresizingMaskIntoConstraints = false
         containerView.addSubview(textView)
+        containerView.addSubview(keyboardToolbar)
         // Keep fold markers in the scroll view's content coordinates. A sibling
         // constrained to the keyboard guide gets its own animated resize and can
         // visibly drift away from the text during keyboard transitions.
@@ -121,7 +164,20 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             textView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
             textView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
             textView.topAnchor.constraint(equalTo: containerView.topAnchor),
-            textView.bottomAnchor.constraint(equalTo: containerView.keyboardLayoutGuide.topAnchor)
+            textView.bottomAnchor.constraint(equalTo: containerView.keyboardLayoutGuide.topAnchor),
+            keyboardToolbar.leadingAnchor.constraint(
+                equalTo: containerView.safeAreaLayoutGuide.leadingAnchor,
+                constant: 8
+            ),
+            keyboardToolbar.trailingAnchor.constraint(
+                equalTo: containerView.safeAreaLayoutGuide.trailingAnchor,
+                constant: -8
+            ),
+            keyboardToolbar.bottomAnchor.constraint(
+                equalTo: containerView.keyboardLayoutGuide.topAnchor,
+                constant: -Self.keyboardToolbarSpacing
+            ),
+            keyboardToolbar.heightAnchor.constraint(equalToConstant: Self.keyboardToolbarHeight)
         ])
 
         view = containerView
@@ -267,11 +323,23 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
+        keyboardToolbar.isHidden = false
+        // Use the scroll inset for caret clearance throughout the document;
+        // text-container padding would add extra space only after the last line.
+        textView.textContainerInset.bottom = 0
+        let toolbarInset = Self.keyboardToolbarHeight + 2 * Self.keyboardToolbarSpacing
+        textView.contentInset.bottom = toolbarInset
+        textView.verticalScrollIndicatorInsets.bottom = toolbarInset
+        textView.scrollRangeToVisible(textView.selectedRange)
         updateMarkerVisibility(for: textView.selectedRange)
         updateAutocapitalization()
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
+        keyboardToolbar.isHidden = true
+        textView.textContainerInset.bottom = 16
+        textView.contentInset.bottom = 0
+        textView.verticalScrollIndicatorInsets.bottom = 0
         updateMarkerVisibility(for: nil)
     }
 
