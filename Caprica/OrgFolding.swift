@@ -265,6 +265,20 @@ enum OrgFolding {
             return range.location <= location
         }
 
+        /// Returns the final visible character in a subtree. In CHILDREN views the
+        /// subtree may end in a folded child's body, so its raw end offset is not a
+        /// useful scrolling target.
+        func lastVisibleLocation(in range: NSRange) -> Int? {
+            guard range.length > 0 else { return nil }
+            var location = NSMaxRange(range) - 1
+            while let hiddenRange = hiddenRange(atOrAfter: location),
+                  hiddenRange.location <= location {
+                guard hiddenRange.location > range.location else { return nil }
+                location = hiddenRange.location - 1
+            }
+            return location
+        }
+
         private func hiddenRange(atOrAfter location: Int) -> NSRange? {
             var lower = 0
             var upper = hiddenRanges.count
@@ -481,6 +495,27 @@ enum OrgFolding {
             let outline = outline(in: string, blockStateCache: blockStateCache)
             guard let index = outline.index(at: location) else { return nil }
             return OrgFolding.heading(at: index, in: outline, string: string)
+        }
+
+        /// The deepest foldable heading whose subtree contains the caret. This lets
+        /// toolbar commands operate from body text as well as from the headline.
+        func heading(
+            containing location: Int,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) -> Heading? {
+            let outline = outline(in: string, blockStateCache: blockStateCache)
+            for index in outline.headings.indices.reversed()
+            where outline.headings[index].lineRange.location <= location {
+                let end = NSMaxRange(outline.range(at: index))
+                guard location < end || (location == string.length && location == end) else {
+                    continue
+                }
+                if let heading = OrgFolding.heading(at: index, in: outline, string: string) {
+                    return heading
+                }
+            }
+            return nil
         }
 
         func visibleCollapsedHeadings(

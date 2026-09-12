@@ -4,7 +4,7 @@ import UIKit
 
 @MainActor
 final class OrgEditingTests: XCTestCase {
-    func testBodyWrappingMovesFoldMarkerAndKeepsAccessibilityActionCurrent() async throws {
+    func testBodyWrappingMovesFoldMarkerAndKeepsToolbarFoldTargetCurrent() async throws {
         let initialText = "* First\nBody\n* Second\nSecond body"
         let url = try makeTemporaryFile(contents: initialText)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -24,7 +24,6 @@ final class OrgEditingTests: XCTestCase {
         textView.layoutIfNeeded()
         let overlay = try XCTUnwrap(textView.subviews.compactMap { $0 as? FoldOverlayView }.first)
         let originalMarker = try XCTUnwrap(overlay.markerOrigins.first)
-        XCTAssertTrue(textView.accessibilityCustomActions?.contains { $0.name.hasPrefix("Expand Second") } == true)
 
         let range = NSRange(location: (initialText as NSString).range(of: "Body").location, length: 0)
         let insertion = String(repeating: "wrapping words ", count: 12)
@@ -37,13 +36,33 @@ final class OrgEditingTests: XCTestCase {
 
         let movedMarker = try XCTUnwrap(overlay.markerOrigins.first)
         XCTAssertGreaterThan(movedMarker.y, originalMarker.y)
-        let action = try XCTUnwrap(textView.accessibilityCustomActions?.first { $0.name.hasPrefix("Expand Second") })
-        XCTAssertTrue(action.actionHandler?(action) == true)
+        textView.selectedRange = NSRange(
+            location: secondLocation + insertion.utf16.count,
+            length: 0
+        )
+        XCTAssertEqual(controller.cycleFoldAtSelection(), .subtree)
         XCTAssertEqual(controller.toggleFold(at: secondLocation + insertion.utf16.count), .folded)
         if let document = controller.document {
             let closed = await document.close()
             XCTAssertTrue(closed)
         }
+    }
+
+    func testToolbarFoldActsOnTheHeadingContainingTheCaret() throws {
+        let text = "* Heading\nBody"
+        let url = try makeTemporaryFile(contents: text)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        controller.loadViewIfNeeded()
+        let textView = controller.textView
+        textView.text = text
+
+        textView.selectedRange = NSRange(location: 2, length: 0)
+        XCTAssertEqual(controller.cycleFoldAtSelection(), .folded)
+        XCTAssertEqual(controller.cycleFoldAtSelection(), .subtree)
+
+        textView.selectedRange = NSRange(location: (text as NSString).range(of: "Body").location, length: 0)
+        XCTAssertEqual(controller.cycleFoldAtSelection(), .folded)
     }
 
     func testCheckboxMarkerRangeCoversOnlyTheThreeCharacterCell() {

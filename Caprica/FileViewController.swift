@@ -8,16 +8,10 @@ import UIKit
 @MainActor
 private final class OrgTextView: UITextView {
     var didLayout: (() -> Void)?
-    var foldActions: (() -> [UIAccessibilityCustomAction])?
 
     override func layoutSubviews() {
         super.layoutSubviews()
         didLayout?()
-    }
-
-    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
-        get { foldActions?() ?? super.accessibilityCustomActions }
-        set { super.accessibilityCustomActions = newValue }
     }
 }
 
@@ -71,21 +65,28 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private let blockStateCache = OrgBlockParser.Cache()
     private let foldState = OrgFolding.State()
     private var updatingFoldMarkers = false
-    private var visibleFoldMarkers: [(heading: OrgFolding.Heading, hitRect: CGRect)] = []
+    private var pendingFoldScroll: DispatchWorkItem?
     private var highlightingSelection: NSRange?
 
     private lazy var checkboxTapGestureRecognizer = UITapGestureRecognizer(
         target: self,
         action: #selector(didTapCheckbox(_:))
     )
-    private lazy var foldTapGestureRecognizer = UITapGestureRecognizer(
-        target: self,
-        action: #selector(didTapFold(_:))
-    )
     private let foldOverlayView = FoldOverlayView()
 
     private static let keyboardToolbarHeight: CGFloat = 44
     private static let keyboardToolbarSpacing: CGFloat = 8
+
+    private lazy var foldButton: UIButton = {
+        let button = UIButton(type: .system)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.tintColor = .label
+        button.addAction(UIAction { [weak self] _ in
+            self?.cycleFoldAtSelection()
+        }, for: .primaryActionTriggered)
+        button.isHidden = true
+        return button
+    }()
 
     private lazy var keyboardToolbar: UIVisualEffectView = {
         let glass = UIGlassEffect(style: .regular)
@@ -103,25 +104,19 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         scrollView.isDirectionalLockEnabled = true
         bar.contentView.addSubview(scrollView)
 
-        let placeholder = UIButton(type: .system)
-        placeholder.translatesAutoresizingMaskIntoConstraints = false
-        placeholder.setImage(UIImage(systemName: "list.bullet"), for: .normal)
-        placeholder.tintColor = .label
-        placeholder.accessibilityLabel = "List"
-        placeholder.addAction(UIAction { _ in }, for: .primaryActionTriggered)
-        scrollView.addSubview(placeholder)
+        scrollView.addSubview(foldButton)
 
         NSLayoutConstraint.activate([
             scrollView.leadingAnchor.constraint(equalTo: bar.contentView.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: bar.contentView.trailingAnchor),
             scrollView.topAnchor.constraint(equalTo: bar.contentView.topAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bar.contentView.bottomAnchor),
-            placeholder.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 8),
-            placeholder.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -8),
-            placeholder.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
-            placeholder.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
-            placeholder.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
-            placeholder.widthAnchor.constraint(equalToConstant: 44)
+            foldButton.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 8),
+            foldButton.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -8),
+            foldButton.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            foldButton.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            foldButton.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
+            foldButton.widthAnchor.constraint(equalToConstant: 44)
         ])
         return bar
     }()
@@ -135,7 +130,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.adjustsFontForContentSizeCategory = true
         textView.textContainerInset = UIEdgeInsets(top: 16, left: 12, bottom: 16, right: 12)
         textView.didLayout = { [weak self] in self?.updateFoldMarkers() }
-        textView.foldActions = { [weak self] in self?.foldAccessibilityActions() ?? [] }
         return textView
     }()
 
@@ -189,18 +183,14 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         navigationItem.largeTitleDisplayMode = .never
         textView.delegate = self
         checkboxTapGestureRecognizer.delegate = self
-        foldTapGestureRecognizer.delegate = self
         let textTapGestureRecognizers = (textView.gestureRecognizers ?? []).compactMap {
             $0 as? UITapGestureRecognizer
         }
         textView.addGestureRecognizer(checkboxTapGestureRecognizer)
-        textView.addGestureRecognizer(foldTapGestureRecognizer)
-        // Checkbox and fold taps are actions, not requests to place the insertion
-        // point. Give them first refusal; everywhere else their delegates reject the
-        // touch immediately and the text view's normal tap handling is unchanged.
+        // Checkbox taps remain direct actions. Every other tap, including one on a
+        // heading or fold marker, follows UITextView's normal caret behaviour.
         for textTapGestureRecognizer in textTapGestureRecognizers {
             textTapGestureRecognizer.require(toFail: checkboxTapGestureRecognizer)
-            textTapGestureRecognizer.require(toFail: foldTapGestureRecognizer)
         }
         registerForTraitChanges([
             UITraitPreferredContentSizeCategory.self,
@@ -332,6 +322,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.verticalScrollIndicatorInsets.bottom = toolbarInset
         textView.scrollRangeToVisible(textView.selectedRange)
         updateMarkerVisibility(for: textView.selectedRange)
+        updateFoldButtonState()
         updateAutocapitalization()
     }
 
@@ -359,6 +350,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         updateMarkerVisibility(
             for: textView.isFirstResponder ? textView.selectedRange : nil
         )
+        updateFoldButtonState()
         updateAutocapitalization()
     }
 
@@ -369,9 +361,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         let point = touch.location(in: textView)
         if gestureRecognizer === checkboxTapGestureRecognizer {
             return checkboxMarkerRange(at: point) != nil
-        }
-        if gestureRecognizer === foldTapGestureRecognizer {
-            return headingLocation(at: point) != nil
         }
         return true
     }
@@ -388,17 +377,11 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         ))
     }
 
-    @objc private func didTapFold(_ gestureRecognizer: UITapGestureRecognizer) {
-        guard let location = headingLocation(
-            at: gestureRecognizer.location(in: textView)
-        ) else {
-            return
-        }
-        _ = toggleFold(at: location)
-    }
-
     @discardableResult
     private func toggleFold(_ heading: OrgFolding.Heading) -> OrgFolding.Visibility {
+        pendingFoldScroll?.cancel()
+        pendingFoldScroll = nil
+        let originalOffset = textView.contentOffset
         let visibility = foldState.cycle(
             heading,
             in: textView.textStorage.mutableString,
@@ -419,6 +402,27 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         )
         invalidateHighlighting(in: heading.contentRange)
         textView.setNeedsLayout()
+        updateFoldButtonState()
+        if visibility != .folded {
+            let work = DispatchWorkItem { [weak self] in
+                self?.scrollExpandedSectionToVisible(heading)
+                self?.pendingFoldScroll = nil
+            }
+            pendingFoldScroll = work
+            DispatchQueue.main.async(execute: work)
+        } else {
+            // Moving the caret out of concealed text can trigger UIKit scrolling.
+            // Keep the viewport in place, except when the shorter document no
+            // longer has enough content to support the previous offset.
+            textView.layoutIfNeeded()
+            let maximumY = max(-textView.adjustedContentInset.top,
+                               textView.contentSize.height - textView.bounds.height
+                               + textView.adjustedContentInset.bottom)
+            textView.setContentOffset(
+                CGPoint(x: originalOffset.x, y: min(originalOffset.y, maximumY)),
+                animated: false
+            )
+        }
         return visibility
     }
 
@@ -432,6 +436,68 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             return nil
         }
         return toggleFold(heading)
+    }
+
+    /// Cycles the deepest heading containing the caret. A folded headline therefore
+    /// offers expansion, while its revealed body continues to offer folding.
+    @discardableResult
+    internal func cycleFoldAtSelection() -> OrgFolding.Visibility? {
+        guard let heading = headingAtSelection() else { return nil }
+        return toggleFold(heading)
+    }
+
+    private func headingAtSelection() -> OrgFolding.Heading? {
+        let string = textView.textStorage.mutableString
+        let location = textView.selectedRange.location
+        guard location <= string.length, !foldState.isHidden(location) else { return nil }
+        return foldState.heading(
+            containing: location,
+            in: string,
+            blockStateCache: blockStateCache
+        )
+    }
+
+    private func updateFoldButtonState() {
+        guard isViewLoaded else { return }
+        guard let heading = headingAtSelection() else {
+            foldButton.isHidden = true
+            return
+        }
+        let expands = foldState.visibility(of: heading) != .subtree
+        foldButton.setImage(
+            UIImage(systemName: expands ? "rectangle.expand.vertical" : "rectangle.compress.vertical"),
+            for: .normal
+        )
+        foldButton.accessibilityLabel = expands ? "Expand Heading" : "Fold Heading"
+        foldButton.isHidden = false
+    }
+
+    private func scrollExpandedSectionToVisible(_ heading: OrgFolding.Heading) {
+        guard let location = foldState.lastVisibleLocation(in: heading.contentRange),
+              location < textView.textStorage.length,
+              let position = textView.position(from: textView.beginningOfDocument, offset: location) else {
+            return
+        }
+        // A viewport layout can leave distant line positions estimated. Resolve
+        // the whole prefix through the target so its vertical position is exact.
+        if let layoutManager = textView.textLayoutManager,
+           let contentManager = layoutManager.textContentManager,
+           let end = contentManager.location(contentManager.documentRange.location,
+                                             offsetBy: location + 1),
+           let range = NSTextRange(location: contentManager.documentRange.location,
+                                   end: end) {
+            layoutManager.ensureLayout(for: range)
+        }
+        textView.layoutIfNeeded()
+        // Measure the final visible line directly. UIKit's scrollRangeToVisible
+        // adds its own clearance; here we only move by the actual overflow.
+        let bottom = textView.caretRect(for: position).maxY
+        let targetY = bottom - textView.bounds.height + textView.adjustedContentInset.bottom
+        guard targetY > textView.contentOffset.y else { return }
+        textView.setContentOffset(
+            CGPoint(x: textView.contentOffset.x, y: targetY),
+            animated: false
+        )
     }
 
     /// Maps a visible marker's rendered rectangle back to its plain-text range. The
@@ -456,41 +522,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         return nil
     }
 
-    /// Reading mode makes each foldable headline act like a disclosure control.
-    /// Once editing begins, the text view owns every tap so it can place the caret.
-    /// Use rendered rectangles so blank space beside a short headline remains an
-    /// ordinary request to focus the editor and place the caret there.
-    private func headingLocation(at point: CGPoint) -> Int? {
-        guard !textView.isFirstResponder else { return nil }
-
-        let string = textView.textStorage.mutableString
-        textView.layoutIfNeeded()
-        for marker in visibleFoldMarkers {
-            if marker.hitRect.contains(point)
-                || headlineRects(for: marker.heading).contains(where: { $0.contains(point) }) {
-                return marker.heading.lineRange.location
-            }
-        }
-
-        guard let position = textView.closestPosition(to: point) else { return nil }
-        let offset = textView.offset(from: textView.beginningOfDocument, to: position)
-        guard offset >= 0, offset < string.length else { return nil }
-
-        let lineRange = string.lineRange(
-            for: NSRange(location: offset, length: 0)
-        )
-        guard !foldState.isHidden(lineRange.location),
-              let heading = foldState.heading(
-                  at: lineRange,
-                  in: string,
-                  blockStateCache: blockStateCache
-              ),
-              headlineRects(for: heading).contains(where: { $0.contains(point) }) else {
-            return nil
-        }
-        return heading.lineRange.location
-    }
-
     private func headlineRects(for heading: OrgFolding.Heading) -> [CGRect] {
         guard let textRange = textRange(for: heading.headlineRange) else {
             return []
@@ -500,53 +531,9 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             .filter { !$0.isEmpty && $0.width > 0 }
     }
 
-    private func foldAccessibilityLabel(
-        for heading: OrgFolding.Heading,
-        in string: NSString
-    ) -> String {
-        let titleStart = NSMaxRange(heading.markerRange)
-        let title = string.substring(with: NSRange(
-            location: titleStart,
-            length: NSMaxRange(heading.headlineRange) - titleStart
-        )).trimmingCharacters(in: .whitespacesAndNewlines)
-        return title.isEmpty ? "Heading" : title
-    }
-
-    private func foldAccessibilityAction(
-        for heading: OrgFolding.Heading,
-        in string: NSString,
-        visibility: OrgFolding.Visibility
-    ) -> UIAccessibilityCustomAction {
-        let label = foldAccessibilityLabel(for: heading, in: string)
-        let actionName = switch visibility {
-        case .folded: "Expand \(label), collapsed"
-        case .children: "Expand \(label), children visible"
-        case .content: "Expand \(label), outline visible"
-        case .subtree: "Collapse \(label), expanded"
-        }
-        return UIAccessibilityCustomAction(name: actionName) { [weak self] _ in
-            guard let newVisibility = self?.toggleFold(
-                at: heading.lineRange.location
-            ) else {
-                return false
-            }
-            let announcement = switch newVisibility {
-            case .folded: "Collapsed"
-            case .children: "Children visible"
-            case .content: "Outline visible"
-            case .subtree: "Expanded"
-            }
-            UIAccessibility.post(
-                notification: .announcement,
-                argument: announcement
-            )
-            return true
-        }
-    }
-
-    private func foldMarkerGeometry(
+    private func foldMarkerOrigin(
         for heading: OrgFolding.Heading
-    ) -> (origin: CGPoint, hitRect: CGRect)? {
+    ) -> CGPoint? {
         let size = ("..." as NSString).size(withAttributes: [
             .font: OrgTheme.headingFont
         ])
@@ -554,11 +541,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             after: headlineRects(for: heading),
             markerSize: size
         ) else { return nil }
-        let markerRect = CGRect(origin: origin, size: size)
-        return (
-            origin: textView.convert(origin, to: foldOverlayView),
-            hitRect: markerRect
-        )
+        return textView.convert(origin, to: foldOverlayView)
     }
 
     /// TextKit can associate a caret at the end of a headline with the following
@@ -588,6 +571,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         if let changedRange {
             invalidateHighlighting(in: changedRange)
         }
+        updateFoldButtonState()
         textView.setNeedsLayout()
     }
 
@@ -597,7 +581,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         guard isViewLoaded, textView.bounds.height > 0, !updatingFoldMarkers else { return }
         updatingFoldMarkers = true
         defer { updatingFoldMarkers = false }
-        visibleFoldMarkers = []
         guard foldState.hasFoldMarkers,
               let layoutManager = textView.textLayoutManager,
               let contentManager = layoutManager.textContentManager,
@@ -628,21 +611,11 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         ) {
             let visibility = foldState.visibility(of: heading)
             if visibility.showsFoldMarker,
-               let geometry = foldMarkerGeometry(for: heading) {
-                markerOrigins.append(geometry.origin)
-                visibleFoldMarkers.append((heading, geometry.hitRect))
+               let origin = foldMarkerOrigin(for: heading) {
+                markerOrigins.append(origin)
             }
         }
         foldOverlayView.markerOrigins = markerOrigins
-    }
-
-    /// UIKit asks for actions when needed. Build them from current offsets so body
-    /// edits cannot leave actions pointing at the old location of a heading.
-    private func foldAccessibilityActions() -> [UIAccessibilityCustomAction] {
-        let string = textView.textStorage.mutableString
-        return foldState.visibleFoldableHeadings(in: string, blockStateCache: blockStateCache).map {
-            foldAccessibilityAction(for: $0, in: string, visibility: foldState.visibility(of: $0))
-        }
     }
 
     private func textRange(for range: NSRange) -> UITextRange? {
@@ -868,11 +841,13 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     private func resetPresentationState() {
+        pendingFoldScroll?.cancel()
+        pendingFoldScroll = nil
         blockStateCache.reset()
         foldState.reset()
         highlightingSelection = nil
         foldOverlayView.markerOrigins = []
-        visibleFoldMarkers = []
+        updateFoldButtonState()
     }
 
     private func applyInitialFoldVisibility() {

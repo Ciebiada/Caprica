@@ -454,6 +454,11 @@ final class OrgFoldingTests: XCTestCase {
             state.cycle(heading, in: text, blockStateCache: cache),
             .subtree
         )
+        _ = state.refresh(in: text, blockStateCache: cache)
+        XCTAssertEqual(
+            state.lastVisibleLocation(in: heading.contentRange),
+            text.length - 1
+        )
     }
 
     func testChildCanCycleInsideAParentsChildrenView() throws {

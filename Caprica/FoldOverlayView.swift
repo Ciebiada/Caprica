@@ -6,7 +6,7 @@
 import UIKit
 
 /// Shows Emacs-style fold markers without changing the Org text or intercepting
-/// touches. The text view's fold gesture handles taps on the rendered marker.
+/// touches. Folding is controlled from the editor toolbar.
 @MainActor
 final class FoldOverlayView: UIView {
     var markerOrigins: [CGPoint] = [] {
