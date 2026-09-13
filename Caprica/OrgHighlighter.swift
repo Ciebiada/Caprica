@@ -5,6 +5,13 @@
 
 import UIKit
 
+/// Hidden paragraphs still participate in layout and retain their document ranges.
+/// Suppress drawing as well as shrinking glyphs: system spelling/correction
+/// decorations can override a paragraph's transparent foreground at render time.
+final class FoldedTextLayoutFragment: NSTextLayoutFragment {
+    override func draw(at point: CGPoint, in context: CGContext) {}
+}
+
 /// Turns parsed Org paragraphs into the attributes TextKit should render with.
 @MainActor
 enum OrgHighlighter {
@@ -165,7 +172,7 @@ enum OrgHighlighter {
                 range: match.range,
                 attributes: [
                     .font: OrgTheme.headingFont,
-                    .foregroundColor: OrgTheme.color(forHeadingLevel: match.range(at: 1).length)
+                    .foregroundColor: OrgTheme.headingColor
                 ]
             )
         ]
@@ -213,7 +220,6 @@ enum OrgHighlighter {
             paragraphLocation: paragraphLocation,
             features: features,
             selectedRange: selectedRange,
-            isHeading: headingMarkerRange != nil,
             lineIsTableRow: lineIsTableRowExpression.firstMatch(
                 in: line,
                 range: NSRange(location: 0, length: nsLine.length)
@@ -232,7 +238,6 @@ enum OrgHighlighter {
         paragraphLocation: Int,
         features: OrgFeatures,
         selectedRange: NSRange?,
-        isHeading: Bool,
         lineIsTableRow: Bool,
         inheritedBold: Bool,
         inheritedItalic: Bool,
@@ -264,8 +269,7 @@ enum OrgHighlighter {
             case .bold, .italic:
                 attributes = [.font: emphasisFont(
                     isBold: isBold,
-                    isItalic: isItalic,
-                    isHeading: isHeading
+                    isItalic: isItalic
                 )]
             case .underline:
                 attributes = [.underlineStyle: NSUnderlineStyle.single.rawValue]
@@ -298,7 +302,6 @@ enum OrgHighlighter {
                 paragraphLocation: paragraphLocation,
                 features: features,
                 selectedRange: selectedRange,
-                isHeading: isHeading,
                 lineIsTableRow: lineIsTableRow,
                 inheritedBold: isBold,
                 inheritedItalic: isItalic,
@@ -309,12 +312,8 @@ enum OrgHighlighter {
 
     private static func emphasisFont(
         isBold: Bool,
-        isItalic: Bool,
-        isHeading: Bool
+        isItalic: Bool
     ) -> UIFont {
-        if isHeading {
-            return isItalic ? OrgTheme.headingItalicFont : OrgTheme.headingFont
-        }
         if isBold, isItalic {
             return OrgTheme.boldItalicFont
         }

@@ -5,19 +5,11 @@
 
 import UIKit
 
-/// The colours Org constructs are drawn in, taken from Doom Emacs' gruvbox themes:
-/// `doom-gruvbox` for dark, `doom-gruvbox-light` for light.
-///
-/// The two themes do not agree on a scheme, and both are reproduced as they stand.
-/// Dark follows `doom-gruvbox`'s `outline-1`...`outline-8`, which cycles three hues
-/// and then pales them; light follows `doom-gruvbox-light`'s own `org-level-1`...
-/// `org-level-8`, which runs through the whole palette. So a level does not keep its
-/// hue across appearances — level 2 is aqua in the dark and yellow in the light.
+/// Shared Org typography and stock iOS semantic colors.
 @MainActor
 enum OrgTheme {
-    /// Headings are body-sized, as they are in Org. Depth is carried by colour alone;
-    /// only the weight separates a headline from the text under it.
-    static var headingFont: UIFont { font(with: .traitBold) }
+    /// Body-sized heading font for controls representing an outline.
+    static var headingFont: UIFont { font() }
 
     /// Source blocks use the body text's Dynamic Type size, but keep the fixed-width
     /// face Org uses to distinguish code from prose.
@@ -26,8 +18,6 @@ enum OrgTheme {
     static var boldFont: UIFont { font(with: .traitBold) }
     static var italicFont: UIFont { font(with: .traitItalic) }
     static var boldItalicFont: UIFont { font(with: [.traitBold, .traitItalic]) }
-    static var headingItalicFont: UIFont { boldItalicFont }
-
     private static var fonts: [String: UIFont] = [:]
 
     private static func font(
@@ -76,47 +66,10 @@ enum OrgTheme {
         return style
     }()
 
+    static let backgroundColor = UIColor.systemBackground
+    static let textColor = UIColor.secondaryLabel
+    static let headingColor = UIColor.label
     static let blockDelimiterColor = UIColor.secondaryLabel
-
-    /// Heading colours by depth. Org cycles its eight heading faces for deeper
-    /// levels, and so does `color(forHeadingLevel:)`.
-    private static let headingColors: [UIColor] = [
-        // dark: doom-gruvbox outline-1...8       light: doom-gruvbox-light org-level-1...8
-        accent(dark: 0xd3869b, light: 0x076678), // violet              | blue
-        accent(dark: 0x8ec07c, light: 0xb57614), // cyan                | yellow
-        accent(dark: 0xb8bb26, light: 0x8f3f71), // green               | violet
-        accent(dark: 0xdc9eaf, light: 0x9d0006), // violet   +20% white | red
-        accent(dark: 0x8eb68f, light: 0x79740e), // dark-cyan +25%      | green
-        accent(dark: 0xe5b6c3, light: 0x427b58), // violet   +40%       | cyan
-        accent(dark: 0xb4ceb4, light: 0x458588), // dark-cyan +50%      | faded-blue
-        accent(dark: 0xedcfd7, light: 0xaf3a03)  // violet   +60%       | orange
-    ]
-
-    /// `org-todo`: green in `doom-gruvbox`, red in `doom-gruvbox-light`.
-    static let todoColor = accent(dark: 0xb8bb26, light: 0x9d0006)
-
-    /// `org-done`. `doom-gruvbox` leaves it to inherit `org-headline-done`, which is
-    /// the muted `base5`; `doom-gruvbox-light` overrides it to cyan.
-    static let doneColor = accent(dark: 0x7c6f64, light: 0x427b58)
-
-    static func color(forHeadingLevel level: Int) -> UIColor {
-        headingColors[(max(1, level) - 1) % headingColors.count]
-    }
-
-    private static func accent(dark: UInt32, light: UInt32) -> UIColor {
-        let darkColor = UIColor(rgb: dark)
-        let lightColor = UIColor(rgb: light)
-        return UIColor { $0.userInterfaceStyle == .dark ? darkColor : lightColor }
-    }
-}
-
-private extension UIColor {
-    convenience init(rgb: UInt32) {
-        self.init(
-            red: CGFloat((rgb >> 16) & 0xff) / 255,
-            green: CGFloat((rgb >> 8) & 0xff) / 255,
-            blue: CGFloat(rgb & 0xff) / 255,
-            alpha: 1
-        )
-    }
+    static let todoColor = UIColor.label
+    static let doneColor = UIColor.secondaryLabel
 }

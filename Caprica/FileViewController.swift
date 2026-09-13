@@ -8,6 +8,12 @@ import UIKit
 @MainActor
 private final class OrgTextView: UITextView {
     var didLayout: (() -> Void)?
+    var preservesExpandedSection = false
+
+    override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
+        guard !preservesExpandedSection else { return }
+        super.scrollRectToVisible(rect, animated: animated)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -18,7 +24,8 @@ private final class OrgTextView: UITextView {
 @MainActor
 final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumentDelegate,
                                 @preconcurrency NSTextContentStorageDelegate,
-                                UIGestureRecognizerDelegate {
+                                UIGestureRecognizerDelegate, NSTextStorageDelegate,
+                                NSTextLayoutManagerDelegate {
     /// The edits that undo one applied edit, newest first. A reference type so it can
     /// serve as the undo manager's target.
     private final class EditUndoTransaction {
@@ -61,11 +68,26 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private(set) var document: OrgDocument?
     private var state: State = .loading
     private var pendingShortcut: PendingShortcut?
+    private struct PendingTextChange {
+        let range: NSRange
+        let replacement: String
+        let impact: OrgBlockParser.EditImpact
+        let structureChanged: Bool
+    }
+
+    private var pendingTextChange: PendingTextChange?
     private var pendingBlockInvalidationStart: Int?
     private let blockStateCache = OrgBlockParser.Cache()
     private let foldState = OrgFolding.State()
     private var updatingFoldMarkers = false
-    private var pendingFoldScroll: DispatchWorkItem?
+    private struct ExpandedSectionAnchor {
+        let heading: OrgFolding.Heading
+        let selection: NSRange
+        let minimumY: CGFloat
+    }
+
+    private var expandedSectionAnchor: ExpandedSectionAnchor?
+    private var updatingExpandedSectionScroll = false
     private var highlightingSelection: NSRange?
 
     private lazy var checkboxTapGestureRecognizer = UITapGestureRecognizer(
@@ -124,12 +146,19 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     lazy var textView: UITextView = {
         let textView = OrgTextView(usingTextLayoutManager: true)
         textView.isEditable = false
+        textView.backgroundColor = OrgTheme.backgroundColor
+        textView.textColor = OrgTheme.textColor
         textView.alwaysBounceVertical = true
         textView.keyboardDismissMode = .interactive
         textView.font = .preferredFont(forTextStyle: .body)
         textView.adjustsFontForContentSizeCategory = true
         textView.textContainerInset = UIEdgeInsets(top: 16, left: 12, bottom: 16, right: 12)
-        textView.didLayout = { [weak self] in self?.updateFoldMarkers() }
+        textView.textStorage.delegate = self
+        textView.textLayoutManager?.delegate = self
+        textView.didLayout = { [weak self] in
+            self?.updateExpandedSectionScroll()
+            self?.updateFoldMarkers()
+        }
         return textView
     }()
 
@@ -145,7 +174,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
     override func loadView() {
         let containerView = UIView()
-        containerView.backgroundColor = .systemBackground
+        containerView.backgroundColor = OrgTheme.backgroundColor
         textView.translatesAutoresizingMaskIntoConstraints = false
         containerView.addSubview(textView)
         containerView.addSubview(keyboardToolbar)
@@ -327,6 +356,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
+        releaseExpandedSectionAnchor()
         keyboardToolbar.isHidden = true
         textView.textContainerInset.bottom = 16
         textView.contentInset.bottom = 0
@@ -338,6 +368,9 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     /// ones `apply(_:)` makes. Keep it out of invisible folds and keep the keyboard's
     /// shift state honest.
     func textViewDidChangeSelection(_ textView: UITextView) {
+        if let anchor = expandedSectionAnchor, anchor.selection != textView.selectedRange {
+            releaseExpandedSectionAnchor()
+        }
         let adjustedSelection = foldState.selectionOutsideCollapsedContent(
             textView.selectedRange,
             in: textView.textStorage.mutableString,
@@ -358,6 +391,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         _ gestureRecognizer: UIGestureRecognizer,
         shouldReceive touch: UITouch
     ) -> Bool {
+        releaseExpandedSectionAnchor()
         let point = touch.location(in: textView)
         if gestureRecognizer === checkboxTapGestureRecognizer {
             return checkboxMarkerRange(at: point) != nil
@@ -379,8 +413,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
     @discardableResult
     private func toggleFold(_ heading: OrgFolding.Heading) -> OrgFolding.Visibility {
-        pendingFoldScroll?.cancel()
-        pendingFoldScroll = nil
+        releaseExpandedSectionAnchor()
         let originalOffset = textView.contentOffset
         let visibility = foldState.cycle(
             heading,
@@ -404,12 +437,13 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.setNeedsLayout()
         updateFoldButtonState()
         if visibility != .folded {
-            let work = DispatchWorkItem { [weak self] in
-                self?.scrollExpandedSectionToVisible(heading)
-                self?.pendingFoldScroll = nil
-            }
-            pendingFoldScroll = work
-            DispatchQueue.main.async(execute: work)
+            expandedSectionAnchor = ExpandedSectionAnchor(
+                heading: heading,
+                selection: textView.selectedRange,
+                minimumY: originalOffset.y
+            )
+            (textView as? OrgTextView)?.preservesExpandedSection = true
+            updateExpandedSectionScroll()
         } else {
             // Moving the caret out of concealed text can trigger UIKit scrolling.
             // Keep the viewport in place, except when the shorter document no
@@ -423,6 +457,13 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
                 animated: false
             )
         }
+        // Collapsing a large subtree can invalidate the viewport that supplied
+        // the markers during layoutIfNeeded(), and restoring the offset above
+        // can move it again. Resolve the final viewport before querying heading
+        // rects instead of waiting for a scroll to trigger another layout.
+        textView.layoutIfNeeded()
+        textView.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        updateFoldMarkers()
         return visibility
     }
 
@@ -472,8 +513,27 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         foldButton.isHidden = false
     }
 
-    private func scrollExpandedSectionToVisible(_ heading: OrgFolding.Heading) {
-        guard let location = foldState.lastVisibleLocation(in: heading.contentRange),
+    private func releaseExpandedSectionAnchor() {
+        expandedSectionAnchor = nil
+        (textView as? OrgTextView)?.preservesExpandedSection = false
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        releaseExpandedSectionAnchor()
+    }
+
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        releaseExpandedSectionAnchor()
+        return true
+    }
+
+    private func updateExpandedSectionScroll() {
+        // Layout and caret reveal requests can arrive after the initial expansion.
+        // Keep the section's bottom authoritative until the next user interaction.
+        guard !updatingExpandedSectionScroll, let anchor = expandedSectionAnchor else { return }
+        updatingExpandedSectionScroll = true
+        defer { updatingExpandedSectionScroll = false }
+        guard let location = foldState.lastVisibleLocation(in: anchor.heading.contentRange),
               location < textView.textStorage.length,
               let position = textView.position(from: textView.beginningOfDocument, offset: location) else {
             return
@@ -492,8 +552,12 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         // Measure the final visible line directly. UIKit's scrollRangeToVisible
         // adds its own clearance; here we only move by the actual overflow.
         let bottom = textView.caretRect(for: position).maxY
-        let targetY = bottom - textView.bounds.height + textView.adjustedContentInset.bottom
-        guard targetY > textView.contentOffset.y else { return }
+        let maximumY = max(-textView.adjustedContentInset.top,
+                           textView.contentSize.height - textView.bounds.height
+                           + textView.adjustedContentInset.bottom)
+        let targetY = min(maximumY, max(anchor.minimumY,
+            bottom - textView.bounds.height + textView.adjustedContentInset.bottom))
+        guard abs(targetY - textView.contentOffset.y) > 0.5 else { return }
         textView.setContentOffset(
             CGPoint(x: textView.contentOffset.x, y: targetY),
             animated: false
@@ -841,8 +905,8 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     private func resetPresentationState() {
-        pendingFoldScroll?.cancel()
-        pendingFoldScroll = nil
+        pendingTextChange = nil
+        releaseExpandedSectionAnchor()
         blockStateCache.reset()
         foldState.reset()
         highlightingSelection = nil
@@ -872,6 +936,24 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             features: features,
             selectedRange: highlightingSelection
         )
+    }
+
+    func textLayoutManager(
+        _ textLayoutManager: NSTextLayoutManager,
+        textLayoutFragmentFor location: any NSTextLocation,
+        in textElement: NSTextElement
+    ) -> NSTextLayoutFragment {
+        guard let contentManager = textLayoutManager.textContentManager else {
+            return NSTextLayoutFragment(textElement: textElement, range: nil)
+        }
+        let offset = contentManager.offset(
+            from: contentManager.documentRange.location,
+            to: location
+        )
+        if foldState.isHidden(offset) {
+            return FoldedTextLayoutFragment(textElement: textElement, range: nil)
+        }
+        return NSTextLayoutFragment(textElement: textElement, range: nil)
     }
 
     /// Discards paragraphs built under different traits, so they are rebuilt with the
@@ -991,6 +1073,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     private func prepareTextChange(replacing range: NSRange, with replacement: String) {
+        releaseExpandedSectionAnchor()
         let string = textView.textStorage.mutableString
         let impact = OrgBlockParser.editImpact(
             in: string,
@@ -1002,15 +1085,48 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             replacing: range,
             with: replacement
         )
-        foldState.prepareForEdit(
-            replacing: range,
-            with: replacement,
+        // UIKit may query layout and selection again before applying this edit.
+        // Keep all cached offsets tied to the current storage until it changes.
+        pendingTextChange = PendingTextChange(
+            range: range,
+            replacement: replacement,
+            impact: impact,
             structureChanged: structureChanged
         )
-        pendingBlockInvalidationStart = impact.delimitersChanged
-            ? impact.paragraphStart
-            : nil
-        blockStateCache.invalidate(from: impact.paragraphStart)
+    }
+
+    func textStorage(
+        _ textStorage: NSTextStorage,
+        willProcessEditing editedMask: NSTextStorage.EditActions,
+        range editedRange: NSRange,
+        changeInLength delta: Int
+    ) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        releaseExpandedSectionAnchor()
+        let pending = pendingTextChange
+        pendingTextChange = nil
+        guard let pending,
+              delta == pending.replacement.utf16.count - pending.range.length else {
+            // Reloads and edits that bypass shouldChangeTextIn have no old-text
+            // analysis. Rebuild instead of reusing offsets from another string.
+            foldState.reset()
+            blockStateCache.reset()
+            pendingBlockInvalidationStart = 0
+            return
+        }
+        // UIKit can widen or transform its storage notification with typing,
+        // correction, or spelling work. The delegate callback still describes the
+        // original edit against the old string, so it is the reliable source for
+        // shifting folds and invalidating parsed blocks.
+        foldState.prepareForEdit(
+            replacing: pending.range,
+            with: pending.replacement,
+            structureChanged: pending.structureChanged
+        )
+        pendingBlockInvalidationStart = pending.impact.delimitersChanged
+            ? pending.impact.paragraphStart
+            : pendingBlockInvalidationStart
+        blockStateCache.invalidate(from: pending.impact.paragraphStart)
     }
 
     private func inverse(for edit: OrgEditing.Edit) -> OrgEditing.Edit {

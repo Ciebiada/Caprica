@@ -4,6 +4,110 @@ import UIKit
 
 @MainActor
 final class OrgEditingTests: XCTestCase {
+    func testExpandedSectionScrollingAndOffscreenFoldMarker() async throws {
+        let initialText = "* Heading\n" + String(repeating: "Body line\n", count: 80) + "* Peer\nEnd"
+        let url = try makeTemporaryFile(contents: initialText)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let loaded = await eventually { controller.textView.text == initialText }
+        XCTAssertTrue(loaded)
+        let textView = controller.textView
+        window.layoutIfNeeded()
+        // Model the space occupied by the keyboard toolbar without opening it.
+        textView.contentInset.bottom = 60
+        textView.selectedRange = NSRange(location: 2, length: 0)
+        XCTAssertEqual(controller.toggleFold(at: 0), .folded)
+        XCTAssertEqual(controller.toggleFold(at: 0), .subtree)
+        let lastBodyCharacter = (initialText as NSString).range(of: "* Peer").location - 1
+        let end = try XCTUnwrap(textView.position(
+            from: textView.beginningOfDocument, offset: lastBodyCharacter
+        ))
+
+        for _ in 0..<3 {
+            // A late caret reveal or viewport correction must not win over the
+            // section reveal, even on a subsequent layout pass.
+            textView.scrollRangeToVisible(textView.selectedRange)
+            textView.setContentOffset(.zero, animated: false)
+            textView.setNeedsLayout()
+            textView.layoutIfNeeded()
+            XCTAssertEqual(
+                textView.caretRect(for: end).maxY,
+                textView.contentOffset.y + textView.bounds.height - textView.adjustedContentInset.bottom,
+                accuracy: 1
+            )
+            XCTAssertEqual(textView.selectedRange, NSRange(location: 2, length: 0))
+            await Task.yield()
+        }
+
+        controller.scrollViewWillBeginDragging(textView)
+        textView.setContentOffset(.zero, animated: false)
+        textView.setNeedsLayout()
+        textView.layoutIfNeeded()
+        XCTAssertEqual(textView.contentOffset.y, 0, accuracy: 1)
+
+        textView.setContentOffset(CGPoint(
+            x: 0,
+            y: textView.caretRect(for: end).maxY - textView.bounds.height
+                + textView.adjustedContentInset.bottom
+        ), animated: false)
+        textView.layoutIfNeeded()
+        let overlay = try XCTUnwrap(textView.subviews.compactMap { $0 as? FoldOverlayView }.first)
+        for _ in 0..<3 {
+            // Collapse while the expanded section's heading is offscreen. The
+            // restored viewport must show its marker without a scroll or tap.
+            XCTAssertEqual(controller.toggleFold(at: 0), .folded)
+            XCTAssertEqual(overlay.markerOrigins.count, 1)
+            let marker = try XCTUnwrap(overlay.markerOrigins.first)
+            XCTAssertTrue(textView.bounds.contains(overlay.convert(marker, to: textView)))
+            let label = try XCTUnwrap(overlay.subviews.compactMap { $0 as? UILabel }.first)
+            XCTAssertFalse(label.isHidden)
+            XCTAssertEqual(label.text, "...")
+            XCTAssertEqual(controller.toggleFold(at: 0), .subtree)
+            XCTAssertTrue(overlay.markerOrigins.isEmpty)
+        }
+        if let document = controller.document {
+            let closed = await document.close()
+            XCTAssertTrue(closed)
+        }
+    }
+
+    func testHeadingQueriesBetweenEditApprovalAndStorageMutationUseCurrentOffsets() throws {
+        let initialText = "* " + String(repeating: "a", count: 30)
+        let (controller, textView, _) = try makeEditor(initialText: initialText)
+        XCTAssertEqual(textView.textStorage.length, 32)
+        XCTAssertNil(controller.cycleFoldAtSelection())
+        controller.textViewDidChangeSelection(textView)
+
+        for replacement in ["b", "c", ""] {
+            let range = NSRange(
+                location: textView.textStorage.length - (replacement.isEmpty ? 1 : 0),
+                length: replacement.isEmpty ? 1 : 0
+            )
+            textView.selectedRange = range
+            XCTAssertTrue(controller.textView(
+                textView, shouldChangeTextIn: range, replacementText: replacement
+            ))
+            // UIKit can ask for the toolbar's heading before performing the edit.
+            // Previously the cached final headline already extended beyond storage.
+            XCTAssertNil(controller.cycleFoldAtSelection())
+            controller.textViewDidChangeSelection(textView)
+            textView.textStorage.replaceCharacters(in: range, with: replacement)
+            textView.selectedRange = NSRange(
+                location: range.location + replacement.utf16.count, length: 0
+            )
+            controller.textViewDidChange(textView)
+            XCTAssertNil(controller.cycleFoldAtSelection())
+            controller.textViewDidChangeSelection(textView)
+        }
+        XCTAssertEqual(textView.text, initialText + "b")
+    }
+
     func testBodyWrappingMovesFoldMarkerAndKeepsToolbarFoldTargetCurrent() async throws {
         let initialText = "* First\nBody\n* Second\nSecond body"
         let url = try makeTemporaryFile(contents: initialText)
@@ -179,6 +283,118 @@ final class OrgEditingTests: XCTestCase {
                 "the parent should stay folded after removing the sibling"
             )
         }
+    }
+
+    func testTypingNewSiblingKeepsPreviousHeadingFolded() throws {
+        for suffix in ["", "\n", "\n* Peer"] {
+            for coalescesAttributes in [false, true] {
+                let initialText = "* Parent\nBody\n** Child\nChild body" + suffix
+                let (controller, textView, _) = try makeEditor(initialText: initialText)
+                textView.selectedRange = NSRange(location: "* Parent".utf16.count, length: 0)
+                XCTAssertEqual(controller.toggleFold(at: 0), .folded)
+                type("\n", in: controller, textView: textView)
+                let siblingStart = textView.selectedRange.location
+
+                for character in "New sibling 😀" {
+                    let replacement = String(character)
+                    let range = textView.selectedRange
+                    let acceptsEdit = controller.textView(
+                        textView, shouldChangeTextIn: range, replacementText: replacement
+                    )
+                    if acceptsEdit {
+                        textView.textStorage.beginEditing()
+                        textView.textStorage.replaceCharacters(in: range, with: replacement)
+                        if coalescesAttributes {
+                            // UIKit can report a range that includes nearby typing
+                            // or checking attributes, not just the inserted text.
+                            textView.textStorage.addAttribute(
+                                .foregroundColor,
+                                value: OrgTheme.textColor,
+                                range: NSRange(location: 0, length: textView.textStorage.length)
+                            )
+                        }
+                        textView.textStorage.endEditing()
+                        textView.selectedRange = NSRange(
+                            location: range.location + replacement.utf16.count, length: 0
+                        )
+                        controller.textViewDidChange(textView)
+                    }
+                }
+
+                XCTAssertEqual(textView.selectedRange.location,
+                               siblingStart + "New sibling 😀".utf16.count)
+                XCTAssertTrue(textView.text.contains("\n* New sibling 😀"))
+                XCTAssertEqual(controller.toggleFold(at: 0), .children,
+                               "typing the sibling must leave the parent folded")
+            }
+        }
+    }
+
+    func testTypingInHeadingAfterFoldedPeerKeepsPeerFolded() throws {
+        let initialText = "* Folded\nHidden body\n* Editing"
+        let (controller, textView, _) = try makeEditor(initialText: initialText)
+        XCTAssertEqual(controller.toggleFold(at: 0), .folded)
+
+        let range = NSRange(location: initialText.utf16.count, length: 0)
+        textView.selectedRange = range
+        XCTAssertTrue(controller.textView(
+            textView,
+            shouldChangeTextIn: range,
+            replacementText: " text"
+        ))
+        textView.textStorage.replaceCharacters(in: range, with: " Text")
+        controller.textViewDidChange(textView)
+
+        XCTAssertEqual(controller.toggleFold(at: 0), .subtree)
+    }
+
+    func testFoldedBodyDoesNotDrawTemporaryUnderlinesAndDrawsAgainWhenExpanded() throws {
+        let (controller, textView, _) = try makeEditor(initialText: "* Parent\nmispelled\n* Peer")
+        let manager = try XCTUnwrap(textView.textLayoutManager)
+        let content = try XCTUnwrap(manager.textContentManager as? NSTextContentStorage)
+        content.delegate = controller
+        textView.textContainer.size = CGSize(width: 320, height: 600)
+        let bodyOffset = "* Parent\n".utf16.count
+        let location = try XCTUnwrap(content.location(content.documentRange.location,
+                                                     offsetBy: bodyOffset))
+        let end = try XCTUnwrap(content.location(location, offsetBy: "mispelled".utf16.count))
+        let range = try XCTUnwrap(NSTextRange(location: location, end: end))
+
+        func fragmentWithUnderline() throws -> NSTextLayoutFragment {
+            manager.ensureLayout(for: content.documentRange)
+            // Model a system decoration applied after paragraph styling. It must
+            // disappear even when its color overrides the transparent foreground.
+            manager.setRenderingAttributes([
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                .underlineColor: UIColor.red
+            ], for: range)
+            manager.ensureLayout(for: content.documentRange)
+            return try XCTUnwrap(manager.textLayoutFragment(for: location))
+        }
+
+        func drawsPixels(_ fragment: NSTextLayoutFragment) throws -> Bool {
+            let context = try XCTUnwrap(CGContext(
+                data: nil, width: 320, height: 100, bitsPerComponent: 8,
+                bytesPerRow: 320 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.clear(CGRect(x: 0, y: 0, width: 320, height: 100))
+            fragment.draw(at: CGPoint(x: 10, y: 40), in: context)
+            let data = try XCTUnwrap(context.data)
+            return UnsafeRawBufferPointer(start: data, count: 320 * 100 * 4).contains { $0 != 0 }
+        }
+
+        XCTAssertTrue(try drawsPixels(fragmentWithUnderline()))
+        XCTAssertEqual(controller.toggleFold(at: 0), .folded)
+        let hidden = try fragmentWithUnderline()
+        XCTAssertTrue(hidden is FoldedTextLayoutFragment)
+        XCTAssertFalse(try drawsPixels(hidden))
+        XCTAssertEqual(controller.toggleFold(at: 0), .subtree)
+        let visible = try fragmentWithUnderline()
+        XCTAssertFalse(visible is FoldedTextLayoutFragment)
+        XCTAssertTrue(try drawsPixels(visible))
+        XCTAssertEqual(textView.text, "* Parent\nmispelled\n* Peer")
+        XCTAssertNil(textView.textStorage.attribute(.underlineStyle, at: bodyOffset, effectiveRange: nil))
     }
 
     func testReturnsAfterFinalFoldedHeadingCreateSiblingThenRevealContent() throws {

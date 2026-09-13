@@ -17,14 +17,31 @@ final class OrgHighlightingTests: XCTestCase {
         XCTAssertEqual(styles.first?.range, NSRange(location: 0, length: 15))
     }
 
-    func testHeadingColourFollowsDepthAndCyclesAfterEight() {
-        func colour(_ line: String) -> UIColor? {
-            OrgHighlighter.styles(inLine: line).first?.attributes[.foregroundColor] as? UIColor
+    func testHeadingsUseRegularFontAndPrimaryLabelAtEveryDepth() throws {
+        for level in 1...16 {
+            let line = String(repeating: "*", count: level) + " Heading"
+            let style = try XCTUnwrap(OrgHighlighter.styles(inLine: line).first)
+            let color = try XCTUnwrap(style.attributes[.foregroundColor] as? UIColor)
+            let font = try XCTUnwrap(style.attributes[.font] as? UIFont)
+            XCTAssertEqual(font, UIFont.preferredFont(forTextStyle: .body))
+            for appearance in [UIUserInterfaceStyle.dark, .light] {
+                let traits = UITraitCollection(userInterfaceStyle: appearance)
+                XCTAssertEqual(color.resolvedColor(with: traits),
+                               UIColor.label.resolvedColor(with: traits))
+            }
         }
-        XCTAssertEqual(colour("* One"), OrgTheme.color(forHeadingLevel: 1))
-        XCTAssertEqual(colour("*** Three"), OrgTheme.color(forHeadingLevel: 3))
-        XCTAssertNotEqual(colour("* One"), colour("** Two"))
-        XCTAssertEqual(colour("********* Nine"), colour("* One"))
+    }
+
+    func testDeepHeadingEmphasisPreservesExplicitBoldAndItalic() throws {
+        for (markup, bold, italic) in [("*bold*", true, false), ("/italic/", false, true)] {
+            let line = "*** Heading with " + markup
+            let style = try XCTUnwrap(OrgHighlighter.styles(inLine: line).first {
+                (line as NSString).substring(with: $0.range) == markup
+            })
+            let font = try XCTUnwrap(style.attributes[.font] as? UIFont)
+            XCTAssertEqual(font.fontDescriptor.symbolicTraits.contains(.traitBold), bold)
+            XCTAssertEqual(font.fontDescriptor.symbolicTraits.contains(.traitItalic), italic)
+        }
     }
 
     /// Pressing Return on a heading creates a line whose content is just the marker;
@@ -514,7 +531,7 @@ final class OrgHighlightingTests: XCTestCase {
         ).first)
         XCTAssertEqual(
             headingStyle.attributes[.foregroundColor] as? UIColor,
-            OrgTheme.color(forHeadingLevel: 1)
+            OrgTheme.headingColor
         )
     }
 
@@ -555,10 +572,8 @@ final class OrgHighlightingTests: XCTestCase {
         )
     }
 
-    /// Rendering attributes on `NSTextLayoutManager` reach drawing but not layout
-    /// metrics, so heading fonts have to arrive as a substituted paragraph. Measure
-    /// it: a heading that silently lays out in the body font still looks plausible.
-    func testHeadingFontReachesLayout() throws {
+    /// Color gives headings prominence without changing their layout metrics.
+    func testHeadingKeepsBodyFontLayoutMetrics() throws {
         func headlineWidth(styled: Bool) throws -> CGFloat {
             let stack = Stack(text: "* Heading line\n", styled: styled)
             stack.layoutManager.ensureLayout(for: stack.contentStorage.documentRange)
@@ -566,9 +581,9 @@ final class OrgHighlightingTests: XCTestCase {
             return try XCTUnwrap(fragment.textLineFragments.first).typographicBounds.width
         }
 
-        XCTAssertGreaterThan(
+        XCTAssertEqual(
             try headlineWidth(styled: true), try headlineWidth(styled: false),
-            "the bold heading font did not reach layout"
+            accuracy: 0.01
         )
     }
 

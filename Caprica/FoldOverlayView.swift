@@ -34,7 +34,7 @@ final class FoldOverlayView: UIView {
         while labels.count < markerOrigins.count {
             let label = UILabel()
             label.text = "..."
-            label.textColor = .secondaryLabel
+            label.textColor = OrgTheme.blockDelimiterColor
             // Keyboard layout occurs inside an animation transaction. Prevent that
             // transaction from implicitly animating marker layer changes.
             label.layer.actions = [
