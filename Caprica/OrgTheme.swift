@@ -5,9 +5,13 @@
 
 import UIKit
 
-/// Shared Org typography and stock iOS semantic colors.
+/// Shared Org typography and colors.
 @MainActor
 enum OrgTheme {
+    /// Kept in one place so `init.org` can select it once theme configuration is
+    /// exposed to the app. Until then, use the OLED Catppuccin theme.
+    private static let current: Palette = .oledpuccin
+
     static func headingFont(
         with traits: UIFontDescriptor.SymbolicTraits = [],
         monospaced: Bool = false
@@ -80,9 +84,7 @@ enum OrgTheme {
         return style
     }()
 
-    /// Notes-style body copy is slightly softer than the fully opaque system label,
-    /// while still following the system's light and dark appearances.
-    static let textColor = UIColor.label.withAlphaComponent(0.8)
+    static var textColor: UIColor { current.textColor }
 
     /// Give prose a little more air without adding space between Org paragraphs.
     static let bodyParagraphStyle: NSParagraphStyle = {
@@ -99,28 +101,84 @@ enum OrgTheme {
         ]
     }
 
-    static let backgroundColor = UIColor.systemBackground
-    private static let headingColors: [UIColor] = [
-        gruvboxColor(light: 0x8F3F71, dark: 0xD3869B),
-        gruvboxColor(light: 0x427B58, dark: 0x8EC07C),
-        gruvboxColor(light: 0x79740E, dark: 0xB8BB26)
-    ]
+    static var backgroundColor: UIColor { current.backgroundColor }
 
     static func headingColor(for level: Int) -> UIColor {
-        headingColors[(max(level, 1) - 1) % headingColors.count]
+        let colors = current.headingColors
+        return colors[(max(level, 1) - 1) % colors.count]
     }
-    static let blockDelimiterColor = UIColor.secondaryLabel
-    static let doneHeadingColor = gruvboxColor(light: 0x665C54, dark: 0x7C6F64)
-    static let todoColor = gruvboxColor(light: 0xFBF1C7, dark: 0x282828)
-    static let doneColor = gruvboxColor(light: 0x000000, dark: 0xFFFFFF)
-    static let todoHighlightColor = gruvboxColor(light: 0x79740E, dark: 0xB8BB26)
-    static let doneHighlightColor = gruvboxColor(light: 0xE5E5E5, dark: 0x333333)
+    static var blockDelimiterColor: UIColor { current.blockDelimiterColor }
+    static var doneHeadingColor: UIColor { current.doneHeadingColor }
+    static var todoColor: UIColor { current.todoColor }
+    static var doneColor: UIColor { current.doneColor }
+    static var todoHighlightColor: UIColor { current.todoHighlightColor }
+    static var doneHighlightColor: UIColor { current.doneHighlightColor }
+    static var inlineCodeColor: UIColor { current.inlineCodeColor }
+    static var verbatimBackgroundColor: UIColor { current.verbatimBackgroundColor }
     static let taskHighlightHorizontalPadding: CGFloat = 5
     static var taskKeywordFont: UIFont {
         .systemFont(ofSize: bodyFont.pointSize, weight: .semibold)
     }
 
-    private static func gruvboxColor(light: UInt32, dark: UInt32) -> UIColor {
+    private struct Palette {
+        let backgroundColor: UIColor
+        let textColor: UIColor
+        let headingColors: [UIColor]
+        let blockDelimiterColor: UIColor
+        let doneHeadingColor: UIColor
+        let todoColor: UIColor
+        let doneColor: UIColor
+        let todoHighlightColor: UIColor
+        let doneHighlightColor: UIColor
+        let inlineCodeColor: UIColor
+        let verbatimBackgroundColor: UIColor
+
+        static let gruvbox = Palette(
+            backgroundColor: .systemBackground,
+            textColor: UIColor.label.withAlphaComponent(0.8),
+            headingColors: [
+                dynamicColor(light: 0x8F3F71, dark: 0xD3869B),
+                dynamicColor(light: 0x427B58, dark: 0x8EC07C),
+                dynamicColor(light: 0x79740E, dark: 0xB8BB26)
+            ],
+            blockDelimiterColor: .secondaryLabel,
+            doneHeadingColor: dynamicColor(light: 0x665C54, dark: 0x7C6F64),
+            todoColor: dynamicColor(light: 0xFBF1C7, dark: 0x282828),
+            doneColor: dynamicColor(light: 0x000000, dark: 0xFFFFFF),
+            todoHighlightColor: dynamicColor(light: 0x79740E, dark: 0xB8BB26),
+            doneHighlightColor: dynamicColor(light: 0xE5E5E5, dark: 0x333333),
+            inlineCodeColor: dynamicColor(light: 0x427B58, dark: 0x8EC07C),
+            verbatimBackgroundColor: .clear
+        )
+
+        /// Catppuccin Latte in light appearance and Mocha with the OLED base
+        /// override from catppuccin/nix in dark appearance. Org face choices
+        /// mirror catppuccin-theme for Emacs.
+        static let oledpuccin = Palette(
+            backgroundColor: dynamicColor(light: 0xEFF1F5, dark: 0x000000),
+            textColor: dynamicColor(light: 0x4C4F69, dark: 0xCDD6F4),
+            headingColors: [
+                dynamicColor(light: 0xD20F39, dark: 0xF38BA8), // red
+                dynamicColor(light: 0xFE640B, dark: 0xFAB387), // peach
+                dynamicColor(light: 0xDF8E1D, dark: 0xF9E2AF), // yellow
+                dynamicColor(light: 0x40A02B, dark: 0xA6E3A1), // green
+                dynamicColor(light: 0x209FB5, dark: 0x74C7EC), // sapphire
+                dynamicColor(light: 0x7287FD, dark: 0xB4BEFE), // lavender
+                dynamicColor(light: 0x8839EF, dark: 0xCBA6F7), // mauve
+                dynamicColor(light: 0xE64553, dark: 0xEBA0AC)  // maroon
+            ],
+            blockDelimiterColor: dynamicColor(light: 0x9CA0B0, dark: 0x6C7086),
+            doneHeadingColor: dynamicColor(light: 0x9CA0B0, dark: 0x6C7086),
+            todoColor: dynamicColor(light: 0xEFF1F5, dark: 0x000000),
+            doneColor: dynamicColor(light: 0x4C4F69, dark: 0xCDD6F4),
+            todoHighlightColor: dynamicColor(light: 0xFE640B, dark: 0xFAB387),
+            doneHighlightColor: dynamicColor(light: 0xCCD0DA, dark: 0x313244),
+            inlineCodeColor: dynamicColor(light: 0x40A02B, dark: 0xA6E3A1),
+            verbatimBackgroundColor: dynamicColor(light: 0xE6E9EF, dark: 0x010101)
+        )
+    }
+
+    private static func dynamicColor(light: UInt32, dark: UInt32) -> UIColor {
         UIColor { traits in
             color(from: traits.userInterfaceStyle == .dark ? dark : light)
         }

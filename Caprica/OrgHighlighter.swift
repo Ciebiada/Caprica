@@ -53,13 +53,7 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
                     .offsetBy(dx: point.x, dy: point.y)
                 context.saveGState()
                 context.setFillColor(color.cgColor)
-                context.addPath(CGPath(
-                    roundedRect: rect,
-                    cornerWidth: 3,
-                    cornerHeight: 3,
-                    transform: nil
-                ))
-                context.fillPath()
+                context.fill(rect)
                 context.restoreGState()
             }
         }
@@ -402,10 +396,21 @@ enum OrgHighlighter {
                 )]
             case .underline:
                 attributes = [.underlineStyle: NSUnderlineStyle.single.rawValue]
-            case .verbatim, .code:
-                attributes = [.font: isHeading
-                    ? OrgTheme.headingFont(monospaced: true)
-                    : OrgTheme.sourceFont]
+            case .verbatim:
+                attributes = [
+                    .font: isHeading
+                        ? OrgTheme.headingFont(monospaced: true)
+                        : OrgTheme.sourceFont,
+                    .foregroundColor: OrgTheme.inlineCodeColor,
+                    .backgroundColor: OrgTheme.verbatimBackgroundColor
+                ]
+            case .code:
+                attributes = [
+                    .font: isHeading
+                        ? OrgTheme.headingFont(monospaced: true)
+                        : OrgTheme.sourceFont,
+                    .foregroundColor: OrgTheme.inlineCodeColor
+                ]
             case .strikeThrough:
                 attributes = [.strikethroughStyle: NSUnderlineStyle.single.rawValue]
             }

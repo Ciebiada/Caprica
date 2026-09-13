@@ -80,16 +80,30 @@ final class OrgHighlightingTests: XCTestCase {
         }
     }
 
-    func testHeadingColorsCycleEveryThreeLevels() {
-        for level in 1...13 {
+    func testHeadingColorsCycleEveryEightLevels() {
+        for level in 1...16 {
             for appearance in [UIUserInterfaceStyle.dark, .light] {
                 let traits = UITraitCollection(userInterfaceStyle: appearance)
                 XCTAssertEqual(
                     OrgTheme.headingColor(for: level).resolvedColor(with: traits),
-                    OrgTheme.headingColor(for: level + 3).resolvedColor(with: traits)
+                    OrgTheme.headingColor(for: level + 8).resolvedColor(with: traits)
                 )
             }
         }
+    }
+
+    func testOledpuccinUsesLatteInLightModeAndOledMochaInDarkMode() {
+        let light = UITraitCollection(userInterfaceStyle: .light)
+        let dark = UITraitCollection(userInterfaceStyle: .dark)
+
+        XCTAssertEqual(
+            OrgTheme.backgroundColor.resolvedColor(with: light),
+            UIColor(red: 0xEF / 255, green: 0xF1 / 255, blue: 0xF5 / 255, alpha: 1)
+        )
+        XCTAssertEqual(
+            OrgTheme.backgroundColor.resolvedColor(with: dark),
+            UIColor.black
+        )
     }
 
     func testEmphasisKeepsTheHeadingLevelSize() throws {
@@ -360,11 +374,18 @@ final class OrgHighlightingTests: XCTestCase {
         XCTAssertTrue(italicFont.fontDescriptor.symbolicTraits.contains(.traitItalic))
 
         for line in ["=verbatim=", "~code~"] {
-            let font = try XCTUnwrap(
-                OrgHighlighter.styles(inLine: line).first?.attributes[.font] as? UIFont
-            )
+            let attributes = try XCTUnwrap(OrgHighlighter.styles(inLine: line).first?.attributes)
+            let font = try XCTUnwrap(attributes[.font] as? UIFont)
             XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace), line)
+            XCTAssertEqual(attributes[.foregroundColor] as? UIColor, OrgTheme.inlineCodeColor)
         }
+
+        let verbatim = try XCTUnwrap(OrgHighlighter.styles(inLine: "=verbatim=").first)
+        XCTAssertEqual(
+            verbatim.attributes[.backgroundColor] as? UIColor,
+            OrgTheme.verbatimBackgroundColor
+        )
+        XCTAssertNil(OrgHighlighter.styles(inLine: "~code~").first?.attributes[.backgroundColor])
     }
 
     func testEmphasisUsesOrgBoundaryRules() {
