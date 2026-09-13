@@ -11,3 +11,12 @@ The plan is to make the app configurable. It will be configurable through a cust
 
 ## iOS Simulator
 - Don't open the simulator until explicitly asked
+
+## Physical iPhone
+- To reproduce Xcode's Run flow from Terminal, build the `Caprica` scheme for the connected device with `xcodebuild`, then install and launch the signed `.app` with `xcrun devicectl`. Keep the phone unlocked; this does not attach a debugger.
+
+```sh
+xcodebuild -project Caprica.xcodeproj -scheme Caprica -configuration Debug -destination 'platform=iOS,id=00008150-001E25C01A08401C' -derivedDataPath /tmp/CapricaDeviceBuild -allowProvisioningUpdates build
+xcrun devicectl device install app --device BA4DD0AA-B2C6-5045-9E02-C04DB0F70963 /tmp/CapricaDeviceBuild/Build/Products/Debug-iphoneos/Caprica.app
+xcrun devicectl device process launch --device BA4DD0AA-B2C6-5045-9E02-C04DB0F70963 --terminate-existing com.ciebiada.Caprica
+```

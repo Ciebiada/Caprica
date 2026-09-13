@@ -53,7 +53,7 @@ final class FoldOverlayView: UIView {
                 continue
             }
             label.isHidden = false
-            label.font = OrgTheme.headingFont
+            label.font = OrgTheme.headingFont()
             label.sizeToFit()
             label.frame.origin = markerOrigins[index]
         }

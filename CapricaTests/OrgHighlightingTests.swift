@@ -17,23 +17,50 @@ final class OrgHighlightingTests: XCTestCase {
         XCTAssertEqual(styles.first?.range, NSRange(location: 0, length: 15))
     }
 
-    func testHeadingsUseRegularFontAndPrimaryLabelAtEveryDepth() throws {
+    func testHeadingsUseBoldBodyFontAndSemanticColorForTheirDepth() throws {
         for level in 1...16 {
             let line = String(repeating: "*", count: level) + " Heading"
             let style = try XCTUnwrap(OrgHighlighter.styles(inLine: line).first)
             let color = try XCTUnwrap(style.attributes[.foregroundColor] as? UIColor)
             let font = try XCTUnwrap(style.attributes[.font] as? UIFont)
-            XCTAssertEqual(font, UIFont.preferredFont(forTextStyle: .body))
+            XCTAssertEqual(
+                font.pointSize,
+                UIFont.preferredFont(forTextStyle: .body).pointSize
+            )
+            XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitBold))
             for appearance in [UIUserInterfaceStyle.dark, .light] {
                 let traits = UITraitCollection(userInterfaceStyle: appearance)
                 XCTAssertEqual(color.resolvedColor(with: traits),
-                               UIColor.label.resolvedColor(with: traits))
+                               OrgTheme.headingColor(for: level).resolvedColor(with: traits))
             }
         }
     }
 
+    func testHeadingColorsCycleEveryThreeLevels() {
+        for level in 1...13 {
+            for appearance in [UIUserInterfaceStyle.dark, .light] {
+                let traits = UITraitCollection(userInterfaceStyle: appearance)
+                XCTAssertEqual(
+                    OrgTheme.headingColor(for: level).resolvedColor(with: traits),
+                    OrgTheme.headingColor(for: level + 3).resolvedColor(with: traits)
+                )
+            }
+        }
+    }
+
+    func testEmphasisKeepsTheHeadingLevelSize() throws {
+        let line = "* Heading with *bold*"
+        let styles = OrgHighlighter.styles(inLine: line)
+        let emphasis = try XCTUnwrap(styles.first {
+            (line as NSString).substring(with: $0.range) == "*bold*"
+        })
+        let font = try XCTUnwrap(emphasis.attributes[.font] as? UIFont)
+        XCTAssertEqual(font.pointSize, UIFont.preferredFont(forTextStyle: .body).pointSize)
+        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitBold))
+    }
+
     func testDeepHeadingEmphasisPreservesExplicitBoldAndItalic() throws {
-        for (markup, bold, italic) in [("*bold*", true, false), ("/italic/", false, true)] {
+        for (markup, bold, italic) in [("*bold*", true, false), ("/italic/", true, true)] {
             let line = "*** Heading with " + markup
             let style = try XCTUnwrap(OrgHighlighter.styles(inLine: line).first {
                 (line as NSString).substring(with: $0.range) == markup
@@ -151,16 +178,83 @@ final class OrgHighlightingTests: XCTestCase {
         })
     }
 
-    func testTaskKeywordsAreColouredButLookalikesAreNot() {
-        func keywordColour(_ line: String) -> UIColor? {
+    func testTaskKeywordsUseGruvboxLabelColoursAndBodySize() {
+        func keywordAttributes(_ line: String) -> [NSAttributedString.Key: Any]? {
             let styles = OrgHighlighter.styles(inLine: line)
-            guard styles.count > 1 else { return nil }
-            return styles[1].attributes[.foregroundColor] as? UIColor
+            return styles.first { $0.attributes[.orgTaskHighlight] != nil }?.attributes
         }
-        XCTAssertEqual(keywordColour("* TODO Write it\n"), OrgTheme.todoColor)
-        XCTAssertEqual(keywordColour("** DONE Wrote it\n"), OrgTheme.doneColor)
-        XCTAssertNil(keywordColour("* TODOs are a trap\n"))
-        XCTAssertNil(keywordColour("* Nothing here\n"))
+        let todo = keywordAttributes("* TODO Write it\n")
+        XCTAssertEqual(todo?[.foregroundColor] as? UIColor, OrgTheme.todoColor)
+        XCTAssertEqual(todo?[.orgTaskHighlight] as? UIColor, OrgTheme.todoHighlightColor)
+        XCTAssertEqual(
+            (todo?[.font] as? UIFont)?.pointSize,
+            OrgTheme.bodyFont.pointSize
+        )
+
+        let done = keywordAttributes("** DONE Wrote it\n")
+        XCTAssertEqual(done?[.foregroundColor] as? UIColor, OrgTheme.doneColor)
+        XCTAssertEqual(done?[.orgTaskHighlight] as? UIColor, OrgTheme.doneHighlightColor)
+
+        XCTAssertNil(keywordAttributes("* TODOs are a trap\n"))
+        XCTAssertNil(keywordAttributes("* Nothing here\n"))
+    }
+
+    func testDoneMutesTheWholeHeadline() throws {
+        let style = try XCTUnwrap(OrgHighlighter.styles(
+            inLine: "** DONE Finished heading\n"
+        ).first)
+        XCTAssertEqual(
+            style.attributes[.foregroundColor] as? UIColor,
+            OrgTheme.doneHeadingColor
+        )
+    }
+
+    func testTaskChipPreservesWordSizedSpaceOnBothSides() throws {
+        for line in ["* TODO Next action\n", "* DONE Previous action\n"] {
+            let spacing = OrgHighlighter.styles(inLine: line).filter {
+                $0.attributes[.kern] != nil
+            }
+            XCTAssertEqual(spacing.count, 2)
+            for style in spacing {
+                XCTAssertEqual((line as NSString).substring(with: style.range), " ")
+                XCTAssertEqual(
+                    style.attributes[.kern] as? CGFloat,
+                    OrgTheme.taskHighlightHorizontalPadding
+                )
+            }
+        }
+    }
+
+    func testTaskBackgroundPaddingDoesNotIncludeSeparatorKerning() throws {
+        for keyword in ["TODO", "DONE"] {
+            var rects: [CGRect] = []
+            for spacing: CGFloat in [0, OrgTheme.taskHighlightHorizontalPadding] {
+                let text = NSMutableAttributedString(
+                    string: "* \(keyword) Title",
+                    attributes: [.font: OrgTheme.headingFont()]
+                )
+                let keywordRange = NSRange(location: 2, length: keyword.utf16.count)
+                text.addAttribute(.font, value: OrgTheme.taskKeywordFont, range: keywordRange)
+                for location in [1, NSMaxRange(keywordRange)] {
+                    text.addAttribute(.kern, value: spacing, range: NSRange(location: location, length: 1))
+                }
+                let storage = NSTextContentStorage()
+                let manager = NSTextLayoutManager()
+                storage.addTextLayoutManager(manager)
+                manager.textContainer = NSTextContainer(size: CGSize(width: 500, height: 500))
+                storage.textStorage?.setAttributedString(text)
+                manager.ensureLayout(for: storage.documentRange)
+                let fragment = try XCTUnwrap(manager.textLayoutFragment(for: storage.documentRange.location))
+                let line = try XCTUnwrap(fragment.textLineFragments.first)
+                rects.append(TaskTextLayoutFragment.highlightRect(for: keywordRange, in: line))
+            }
+            XCTAssertEqual(rects[1].width, rects[0].width, accuracy: 0.01)
+            XCTAssertEqual(
+                rects[1].minX - rects[0].minX,
+                OrgTheme.taskHighlightHorizontalPadding,
+                accuracy: 0.01
+            )
+        }
     }
 
     func testOnlyCheckboxMarkerUsesMonospacedFont() throws {
@@ -531,7 +625,7 @@ final class OrgHighlightingTests: XCTestCase {
         ).first)
         XCTAssertEqual(
             headingStyle.attributes[.foregroundColor] as? UIColor,
-            OrgTheme.headingColor
+            OrgTheme.headingColor(for: 1)
         )
     }
 

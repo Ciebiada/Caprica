@@ -5,11 +5,63 @@
 
 import UIKit
 
+extension NSAttributedString.Key {
+    static let orgTaskHighlight = NSAttributedString.Key("orgTaskHighlight")
+}
+
 /// Hidden paragraphs still participate in layout and retain their document ranges.
 /// Suppress drawing as well as shrinking glyphs: system spelling/correction
 /// decorations can override a paragraph's transparent foreground at render time.
 final class FoldedTextLayoutFragment: NSTextLayoutFragment {
     override func draw(at point: CGPoint, in context: CGContext) {}
+}
+
+/// Draws task keyword backgrounds independently so they can extend beyond the
+/// glyphs without inserting presentation-only spaces into the Org document.
+final class TaskTextLayoutFragment: NSTextLayoutFragment {
+    override func draw(at point: CGPoint, in context: CGContext) {
+        for line in textLineFragments {
+            let attributedString = line.attributedString
+            attributedString.enumerateAttribute(
+                .orgTaskHighlight,
+                in: line.characterRange
+            ) { value, range, _ in
+                guard let color = value as? UIColor else { return }
+                let rect = Self.highlightRect(for: range, in: line)
+                    .offsetBy(dx: point.x, dy: point.y)
+                context.saveGState()
+                context.setFillColor(color.cgColor)
+                context.addPath(CGPath(
+                    roundedRect: rect,
+                    cornerWidth: 3,
+                    cornerHeight: 3,
+                    transform: nil
+                ))
+                context.fillPath()
+                context.restoreGState()
+            }
+        }
+        super.draw(at: point, in: context)
+    }
+
+    static func highlightRect(for range: NSRange, in line: NSTextLineFragment) -> CGRect {
+        // TextKit puts the insertion position halfway through the preceding
+        // character's extra kerning. The glyph itself starts after all of it.
+        let leadingKern = range.location > line.characterRange.location
+            ? (line.attributedString.attribute(
+                .kern, at: range.location - 1, effectiveRange: nil
+            ) as? NSNumber)?.doubleValue ?? 0
+            : 0
+        let start = line.locationForCharacter(at: range.location).x + leadingKern / 2
+        let end = line.locationForCharacter(at: NSMaxRange(range)).x
+        let bounds = line.typographicBounds
+        return CGRect(
+            x: bounds.minX + start,
+            y: bounds.minY,
+            width: end - start,
+            height: bounds.height
+        ).insetBy(dx: -OrgTheme.taskHighlightHorizontalPadding, dy: 0)
+    }
 }
 
 /// Turns parsed Org paragraphs into the attributes TextKit should render with.
@@ -165,25 +217,62 @@ enum OrgHighlighter {
     ) -> [Style] {
         let nsLine = line as NSString
         guard let match else { return [] }
+        let level = match.range(at: 1).length
+        let keywordRange = match.range(at: 2)
+        let isDone = keywordRange.location != NSNotFound
+            && nsLine.substring(with: keywordRange) == "DONE"
 
         // Org colours the whole headline, stars included, by depth.
         var styles = [
             Style(
                 range: match.range,
                 attributes: [
-                    .font: OrgTheme.headingFont,
-                    .foregroundColor: OrgTheme.headingColor
+                    .font: OrgTheme.headingFont(),
+                    .foregroundColor: isDone
+                        ? OrgTheme.doneHeadingColor
+                        : OrgTheme.headingColor(for: level)
                 ]
             )
         ]
 
-        let keywordRange = match.range(at: 2)
         if keywordRange.location != NSNotFound {
-            let isDone = nsLine.substring(with: keywordRange) == "DONE"
+            // The background extends beyond the glyphs. Increase the surrounding
+            // separators' advances by the same amount so the chip does not consume
+            // the normal word-sized gaps on either side.
+            let leadingSeparatorRange = NSRange(
+                location: keywordRange.location - 1,
+                length: 1
+            )
+            let leadingSeparator = nsLine.substring(with: leadingSeparatorRange)
+            if leadingSeparator == " " || leadingSeparator == "\t" {
+                styles.append(Style(
+                    range: leadingSeparatorRange,
+                    attributes: [.kern: OrgTheme.taskHighlightHorizontalPadding]
+                ))
+            }
+
             styles.append(Style(
                 range: keywordRange,
-                attributes: [.foregroundColor: isDone ? OrgTheme.doneColor : OrgTheme.todoColor]
+                attributes: [
+                    .font: OrgTheme.taskKeywordFont,
+                    .foregroundColor: isDone ? OrgTheme.doneColor : OrgTheme.todoColor,
+                    .orgTaskHighlight: isDone
+                        ? OrgTheme.doneHighlightColor
+                        : OrgTheme.todoHighlightColor
+                ]
             ))
+
+            let separatorLocation = NSMaxRange(keywordRange)
+            if separatorLocation < nsLine.length {
+                let separatorRange = NSRange(location: separatorLocation, length: 1)
+                let separator = nsLine.substring(with: separatorRange)
+                if separator == " " || separator == "\t" {
+                    styles.append(Style(
+                        range: separatorRange,
+                        attributes: [.kern: OrgTheme.taskHighlightHorizontalPadding]
+                    ))
+                }
+            }
         }
         return styles
     }
@@ -226,6 +315,7 @@ enum OrgHighlighter {
             ) != nil,
             inheritedBold: false,
             inheritedItalic: false,
+            isHeading: headingMarkerRange != nil,
             styles: &styles
         )
         return styles
@@ -241,6 +331,7 @@ enum OrgHighlighter {
         lineIsTableRow: Bool,
         inheritedBold: Bool,
         inheritedItalic: Bool,
+        isHeading: Bool,
         styles: inout [Style]
     ) {
         emphasisExpression.enumerateMatches(
@@ -269,12 +360,15 @@ enum OrgHighlighter {
             case .bold, .italic:
                 attributes = [.font: emphasisFont(
                     isBold: isBold,
-                    isItalic: isItalic
+                    isItalic: isItalic,
+                    isHeading: isHeading
                 )]
             case .underline:
                 attributes = [.underlineStyle: NSUnderlineStyle.single.rawValue]
             case .verbatim, .code:
-                attributes = [.font: OrgTheme.sourceFont]
+                attributes = [.font: isHeading
+                    ? OrgTheme.headingFont(monospaced: true)
+                    : OrgTheme.sourceFont]
             case .strikeThrough:
                 attributes = [.strikethroughStyle: NSUnderlineStyle.single.rawValue]
             }
@@ -305,6 +399,7 @@ enum OrgHighlighter {
                 lineIsTableRow: lineIsTableRow,
                 inheritedBold: isBold,
                 inheritedItalic: isItalic,
+                isHeading: isHeading,
                 styles: &styles
             )
         }
@@ -312,8 +407,15 @@ enum OrgHighlighter {
 
     private static func emphasisFont(
         isBold: Bool,
-        isItalic: Bool
+        isItalic: Bool,
+        isHeading: Bool
     ) -> UIFont {
+        var traits: UIFontDescriptor.SymbolicTraits = []
+        if isBold { traits.insert(.traitBold) }
+        if isItalic { traits.insert(.traitItalic) }
+        if isHeading {
+            return OrgTheme.headingFont(with: traits)
+        }
         if isBold, isItalic {
             return OrgTheme.boldItalicFont
         }
@@ -366,7 +468,8 @@ enum OrgHighlighter {
     }
 
     private static func sourceStyles(inLine line: String) -> [Style] {
-        let paragraphStyle = NSMutableParagraphStyle()
+        let paragraphStyle = OrgTheme.bodyParagraphStyle.mutableCopy()
+            as! NSMutableParagraphStyle
         paragraphStyle.firstLineHeadIndent = OrgTheme.sourceIndent
         paragraphStyle.headIndent = OrgTheme.sourceIndent
         return [Style(

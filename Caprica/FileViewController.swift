@@ -152,6 +152,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.keyboardDismissMode = .interactive
         textView.font = .preferredFont(forTextStyle: .body)
         textView.adjustsFontForContentSizeCategory = true
+        textView.typingAttributes = OrgTheme.bodyAttributes
         textView.textContainerInset = UIEdgeInsets(top: 16, left: 12, bottom: 16, right: 12)
         textView.textStorage.delegate = self
         textView.textLayoutManager?.delegate = self
@@ -325,7 +326,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             return
         }
 
-        textView.text = document.text
+        setText(document.text)
         discardEditHistory()
         applyInitialFoldVisibility()
         textView.isEditable = true
@@ -599,7 +600,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         for heading: OrgFolding.Heading
     ) -> CGPoint? {
         let size = ("..." as NSString).size(withAttributes: [
-            .font: OrgTheme.headingFont
+            .font: OrgTheme.headingFont()
         ])
         guard let origin = Self.foldMarkerOrigin(
             after: headlineRects(for: heading),
@@ -883,7 +884,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         // Do not let fold ranges from the previous document inspect the new string.
         resetPresentationState()
         document.text = text
-        textView.text = text
+        setText(text)
         applyInitialFoldVisibility()
         let textLength = textView.textStorage.length
         let selectionLocation = min(selectedRange.location, textLength)
@@ -902,6 +903,18 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         pendingBlockInvalidationStart = nil
         textView.undoManager?.removeAllActions()
         textView.setNeedsLayout()
+    }
+
+    /// Whole-document replacement does not consistently preserve a text view's
+    /// paragraph attributes, so reapply the editor's base typography explicitly.
+    private func setText(_ text: String) {
+        textView.text = text
+        textView.typingAttributes = OrgTheme.bodyAttributes
+        guard textView.textStorage.length > 0 else { return }
+        textView.textStorage.addAttributes(
+            OrgTheme.bodyAttributes,
+            range: NSRange(location: 0, length: textView.textStorage.length)
+        )
     }
 
     private func resetPresentationState() {
@@ -953,7 +966,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         if foldState.isHidden(offset) {
             return FoldedTextLayoutFragment(textElement: textElement, range: nil)
         }
-        return NSTextLayoutFragment(textElement: textElement, range: nil)
+        return TaskTextLayoutFragment(textElement: textElement, range: nil)
     }
 
     /// Discards paragraphs built under different traits, so they are rebuilt with the
