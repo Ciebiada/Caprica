@@ -18,6 +18,7 @@ enum OrgBlockParser {
     struct EditImpact {
         let paragraphStart: Int
         let delimitersChanged: Bool
+        var todoKeywordsChanged: Bool = false
     }
 
     /// Checkpoints the state entering paragraphs already visited by TextKit. Scrolling
@@ -31,8 +32,17 @@ enum OrgBlockParser {
 
         private var checkpoints = [Checkpoint(location: 0, state: nil)]
         private(set) var scannedParagraphs = 0
+        private var cachedTodoKeywords: OrgTodoKeywords?
+
+        func todoKeywords(in string: NSString) -> OrgTodoKeywords {
+            if let cachedTodoKeywords { return cachedTodoKeywords }
+            let keywords = OrgTodoKeywords.parse(in: string, blockStateCache: self)
+            cachedTodoKeywords = keywords
+            return keywords
+        }
 
         func reset() {
+            cachedTodoKeywords = nil
             checkpoints = [Checkpoint(location: 0, state: nil)]
             scannedParagraphs = 0
         }
@@ -40,6 +50,7 @@ enum OrgBlockParser {
         /// Checkpoint offsets and states at or after an edited paragraph are no longer
         /// reliable. Earlier checkpoints remain valid and avoid a full rescan.
         func invalidate(from location: Int) {
+            cachedTodoKeywords = nil
             let firstInvalid = lowerBound(for: max(0, location))
             checkpoints.removeSubrange(firstInvalid...)
             if checkpoints.isEmpty {
@@ -150,7 +161,9 @@ enum OrgBlockParser {
 
         return EditImpact(
             paragraphStart: affectedRange.location,
-            delimitersChanged: delimiterSequence(in: oldSlice) != delimiterSequence(in: newSlice)
+            delimitersChanged: delimiterSequence(in: oldSlice) != delimiterSequence(in: newSlice),
+            todoKeywordsChanged: OrgTodoKeywords.directives(in: oldSlice)
+                != OrgTodoKeywords.directives(in: newSlice)
         )
     }
 

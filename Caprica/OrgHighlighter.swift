@@ -147,6 +147,7 @@ enum OrgHighlighter {
         ordinaryStyles(
             inLine: line,
             paragraphLocation: 0,
+            todoKeywords: .default,
             features: features,
             selectedRange: selectedRange
         )
@@ -177,6 +178,7 @@ enum OrgHighlighter {
             return ordinaryStyles(
                 inLine: line,
                 paragraphLocation: range.location,
+                todoKeywords: blockStateCache.todoKeywords(in: string),
                 features: features,
                 selectedRange: selectedRange
             )
@@ -198,6 +200,7 @@ enum OrgHighlighter {
     private static func ordinaryStyles(
         inLine line: String,
         paragraphLocation: Int,
+        todoKeywords: OrgTodoKeywords,
         features: OrgFeatures,
         selectedRange: NSRange?
     ) -> [Style] {
@@ -223,7 +226,7 @@ enum OrgHighlighter {
 
         let headingMatch = headingMatch(inLine: line)
         let headingMarkerRange = headingMatch?.range(at: 1)
-        var styles = headingStyles(match: headingMatch, inLine: line)
+        var styles = headingStyles(match: headingMatch, inLine: line, todoKeywords: todoKeywords)
         if let markerRange = OrgEditing.checkboxMarkerRange(inLine: line) {
             styles.append(Style(
                 range: markerRange,
@@ -242,14 +245,19 @@ enum OrgHighlighter {
 
     private static func headingStyles(
         match: NSTextCheckingResult?,
-        inLine line: String
+        inLine line: String,
+        todoKeywords: OrgTodoKeywords
     ) -> [Style] {
         let nsLine = line as NSString
         guard let match else { return [] }
         let level = match.range(at: 1).length
-        let keywordRange = match.range(at: 2)
+        var keywordRange = match.range(at: 2)
+        if keywordRange.location != NSNotFound,
+           !todoKeywords.contains(nsLine.substring(with: keywordRange)) {
+            keywordRange = NSRange(location: NSNotFound, length: 0)
+        }
         let isDone = keywordRange.location != NSNotFound
-            && nsLine.substring(with: keywordRange) == "DONE"
+            && todoKeywords.completed.contains(nsLine.substring(with: keywordRange))
 
         // Org colours the whole headline, stars included, by depth.
         var styles = [
@@ -513,7 +521,7 @@ enum OrgHighlighter {
     /// A headline: leading stars, then whitespace or the end of the line, optionally
     /// followed by a task keyword. `.` stops before the paragraph's line break.
     private static let headingExpression = try! NSRegularExpression(
-        pattern: #"(?m)^(\*+)(?=[\t ]|$)(?:[\t ]+(TODO|DONE)(?=[\t ]|$))?.*"#
+        pattern: #"(?m)^(\*+)(?=[\t ]|$)(?:[\t ]+([^\s]+)(?=[\t ]|$))?.*"#
     )
 
     /// A colon distinguishes real Org keywords from ordinary text that happens to

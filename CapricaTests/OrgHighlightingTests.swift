@@ -10,6 +10,50 @@ import UIKit
 /// actually reaches layout, and that an edit rebuilds only the line it touched.
 @MainActor
 final class OrgHighlightingTests: XCTestCase {
+    func testFileLocalTodoKeywordsStyleHeadlinesBeforeTheDirective() throws {
+        let text = "* FEEDBACK Review\n* CANCELED Drop\n* TODO Ordinary\n* VERIFYING Ordinary\n#+TODO: TODO FEEDBACK VERIFY | DONE CANCELED\n" as NSString
+        let cache = OrgBlockParser.Cache()
+        for (title, done) in [("* FEEDBACK Review", false), ("* CANCELED Drop", true), ("* TODO Ordinary", false)] {
+            let styles = OrgHighlighter.styles(
+                forParagraph: text.range(of: title), in: text, blockStateCache: cache
+            )
+            let chip = try XCTUnwrap(styles.first { $0.attributes[.orgTaskHighlight] != nil })
+            XCTAssertEqual(chip.attributes[.foregroundColor] as? UIColor,
+                           done ? OrgTheme.doneColor : OrgTheme.todoColor)
+            if done {
+                XCTAssertEqual(styles.first?.attributes[.foregroundColor] as? UIColor,
+                               OrgTheme.doneHeadingColor)
+            }
+        }
+        XCTAssertFalse(OrgHighlighter.styles(
+            forParagraph: text.range(of: "* VERIFYING Ordinary"), in: text, blockStateCache: cache
+        ).contains { $0.attributes[.orgTaskHighlight] != nil })
+    }
+
+    func testTodoDirectiveReplacementAndRemovalRefreshCachedKeywords() {
+        let text = NSMutableString(string: "* WAIT Work\n#+TODO: WAIT | CLOSED\n")
+        let cache = OrgBlockParser.Cache()
+        XCTAssertTrue(cache.todoKeywords(in: text).contains("WAIT"))
+        XCTAssertFalse(cache.todoKeywords(in: text).contains("TODO"))
+        let range = text.range(of: "#+TODO: WAIT | CLOSED\n")
+        let impact = OrgBlockParser.editImpact(in: text, replacing: range, with: "")
+        XCTAssertTrue(impact.todoKeywordsChanged)
+        text.deleteCharacters(in: range)
+        cache.invalidate(from: impact.paragraphStart)
+        XCTAssertEqual(cache.todoKeywords(in: text), .default)
+    }
+
+    func testTodoDirectiveSyntaxAndBlockExclusion() {
+        let text = "#+BEGIN_SRC text\n#+TODO: FAKE | BAD\n#+END_SRC\n#+BEGIN_QUOTE\n#+TODO: ALSOFAKE | BAD\n#+END_QUOTE\n#+todo:\tWAIT REVIEW | CLOSED CANCELED\n" as NSString
+        let keywords = OrgBlockParser.Cache().todoKeywords(in: text)
+        XCTAssertEqual(keywords.active, ["WAIT", "REVIEW"])
+        XCTAssertEqual(keywords.completed, ["CLOSED", "CANCELED"])
+        for unsupported in [" #+TODO: WAIT | CLOSED", "#+SEQ_TODO: WAIT | CLOSED", "#+TODO: WAIT(w) | CLOSED(c)"] {
+            XCTAssertEqual(OrgBlockParser.Cache().todoKeywords(in: unsupported as NSString), .default)
+        }
+        XCTAssertEqual(OrgBlockParser.Cache().todoKeywords(in: "#+TODO: WAIT CLOSED" as NSString).completed, ["CLOSED"])
+    }
+
     // MARK: - Line parsing
 
     func testHeadingStylesCoverTheWholeHeadlineExceptItsLineBreak() {

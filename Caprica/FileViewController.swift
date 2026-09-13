@@ -1053,9 +1053,10 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             with: pending.replacement,
             structureChanged: pending.structureChanged
         )
-        pendingBlockInvalidationStart = pending.impact.delimitersChanged
-            ? pending.impact.paragraphStart
-            : pendingBlockInvalidationStart
+        if pending.impact.todoKeywordsChanged || pending.impact.delimitersChanged {
+            // A directive anywhere in the file can change earlier headlines too.
+            pendingBlockInvalidationStart = 0
+        }
         blockStateCache.invalidate(from: pending.impact.paragraphStart)
     }
 
