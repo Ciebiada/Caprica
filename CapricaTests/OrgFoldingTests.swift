@@ -4,20 +4,6 @@ import UIKit
 
 @MainActor
 final class OrgFoldingTests: XCTestCase {
-    func testFoldMarkerFollowsTheLastVisualLineOfAWrappedHeadline() throws {
-        let firstLine = CGRect(x: 40, y: 20, width: 280, height: 24)
-        let lastLine = CGRect(x: 40, y: 44, width: 125, height: 24)
-        let markerSize = CGSize(width: 18, height: 20)
-
-        let origin = try XCTUnwrap(FileViewController.foldMarkerOrigin(
-            after: [lastLine, firstLine],
-            markerSize: markerSize
-        ))
-
-        XCTAssertEqual(origin.x, lastLine.maxX)
-        XCTAssertEqual(origin.y, lastLine.midY - markerSize.height / 2)
-    }
-
     func testHeadingOwnsBodyAndDeeperHeadingsButStopsAtAPeer() throws {
         let text = "* Parent\nBody\n** Child\nChild body\n* Peer\nPeer body" as NSString
         let heading = try XCTUnwrap(OrgFolding.heading(

@@ -16,9 +16,31 @@ final class FoldedTextLayoutFragment: NSTextLayoutFragment {
     override func draw(at point: CGPoint, in context: CGContext) {}
 }
 
-/// Draws task keyword backgrounds independently so they can extend beyond the
-/// glyphs without inserting presentation-only spaces into the Org document.
+/// Draws task backgrounds and fold markers with their paragraph, without adding
+/// presentation characters to the document or synchronizing a separate overlay.
 final class TaskTextLayoutFragment: NSTextLayoutFragment {
+    var foldMarker: NSAttributedString?
+
+    var foldMarkerRect: CGRect? {
+        guard let foldMarker,
+              let line = textLineFragments.last(where: {
+                  !$0.attributedString.attributedSubstring(from: $0.characterRange)
+                      .string.trimmingCharacters(in: .newlines).isEmpty
+              }) else { return nil }
+        let size = foldMarker.size()
+        return CGRect(
+            x: line.typographicBounds.maxX,
+            y: line.typographicBounds.midY - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    override var renderingSurfaceBounds: CGRect {
+        guard let rect = foldMarkerRect else { return super.renderingSurfaceBounds }
+        return super.renderingSurfaceBounds.union(rect)
+    }
+
     override func draw(at point: CGPoint, in context: CGContext) {
         for line in textLineFragments {
             let attributedString = line.attributedString
@@ -42,6 +64,13 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
             }
         }
         super.draw(at: point, in: context)
+        if let foldMarker, let rect = foldMarkerRect {
+            context.saveGState()
+            UIGraphicsPushContext(context)
+            foldMarker.draw(at: CGPoint(x: point.x + rect.minX, y: point.y + rect.minY))
+            UIGraphicsPopContext()
+            context.restoreGState()
+        }
     }
 
     static func highlightRect(for range: NSRange, in line: NSTextLineFragment) -> CGRect {

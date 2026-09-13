@@ -4,6 +4,78 @@ import UIKit
 
 @MainActor
 final class OrgEditingTests: XCTestCase {
+    func testStartupFoldMarkersSurviveOpeningAnotherFileWithoutFocusing() async throws {
+        let foldedText = "#+STARTUP: overview\n* Short\nHidden body\n* "
+            + String(repeating: "Wrapped heading ", count: 8) + "\nHidden body"
+        let foldedURL = try makeTemporaryFile(contents: foldedText)
+        let otherURL = try makeTemporaryFile(contents: "* Other file\nVisible body")
+        defer {
+            try? FileManager.default.removeItem(at: foldedURL)
+            try? FileManager.default.removeItem(at: otherURL)
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+        let navigation = UINavigationController(rootViewController: UIViewController())
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        for url in [foldedURL, otherURL, foldedURL] {
+            let controller = FileViewController(file: .init(url: url, isEmpty: false))
+            navigation.pushViewController(controller, animated: false)
+            let textView = controller.textView
+            let loaded = await eventually { textView.isEditable }
+            XCTAssertTrue(loaded)
+            XCTAssertFalse(textView.isFirstResponder)
+            if url == foldedURL {
+                XCTAssertEqual(textView.text, foldedText)
+                for headline in ["* Short", "* Wrapped"] {
+                    let offset = (foldedText as NSString).range(of: headline).location
+                    let rendered = await eventually {
+                        (try? self.textFragment(in: textView, at: offset).foldMarkerRect) != nil
+                    }
+                    XCTAssertTrue(rendered)
+                    let fragment = try textFragment(in: textView, at: offset)
+                    let rect = try XCTUnwrap(fragment.foldMarkerRect)
+                    let lastLine = try XCTUnwrap(fragment.textLineFragments.last {
+                        $0.typographicBounds.width > 0
+                    })
+                    XCTAssertEqual(rect.minX, lastLine.typographicBounds.maxX, accuracy: 0.5)
+                    XCTAssertEqual(rect.midY, lastLine.typographicBounds.midY, accuracy: 0.5)
+                    XCTAssertTrue(fragment.renderingSurfaceBounds.contains(rect))
+                    XCTAssertEqual(fragment.foldMarker?.string, "...")
+                    // Render just the marker's region: geometry alone would not
+                    // catch a marker that was configured but never drawn.
+                    let width = Int(ceil(rect.width))
+                    let height = Int(ceil(rect.height))
+                    let context = try XCTUnwrap(CGContext(
+                        data: nil, width: width, height: height, bitsPerComponent: 8,
+                        bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                    ))
+                    context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+                    fragment.draw(at: CGPoint(x: -rect.minX, y: -rect.minY), in: context)
+                    let pixels = try XCTUnwrap(context.data)
+                    XCTAssertTrue(UnsafeRawBufferPointer(
+                        start: pixels, count: width * height * 4
+                    ).contains { $0 != 0 })
+                }
+            }
+            let document = try XCTUnwrap(controller.document)
+            navigation.popViewController(animated: false)
+            let closed = await eventually { document.documentState.contains(.closed) }
+            XCTAssertTrue(closed)
+        }
+    }
+
+    private func textFragment(in textView: UITextView, at offset: Int) throws -> TaskTextLayoutFragment {
+        let manager = try XCTUnwrap(textView.textLayoutManager)
+        let content = try XCTUnwrap(manager.textContentManager)
+        let location = try XCTUnwrap(content.location(content.documentRange.location, offsetBy: offset))
+        return try XCTUnwrap(manager.textLayoutFragment(for: location) as? TaskTextLayoutFragment)
+    }
+
     func testExpandedSectionScrollingAndOffscreenFoldMarker() async throws {
         let initialText = "* Heading\n" + String(repeating: "Body line\n", count: 80) + "* Peer\nEnd"
         let url = try makeTemporaryFile(contents: initialText)
@@ -57,19 +129,21 @@ final class OrgEditingTests: XCTestCase {
                 + textView.adjustedContentInset.bottom
         ), animated: false)
         textView.layoutIfNeeded()
-        let overlay = try XCTUnwrap(textView.subviews.compactMap { $0 as? FoldOverlayView }.first)
         for _ in 0..<3 {
             // Collapse while the expanded section's heading is offscreen. The
             // restored viewport must show its marker without a scroll or tap.
             XCTAssertEqual(controller.toggleFold(at: 0), .folded)
-            XCTAssertEqual(overlay.markerOrigins.count, 1)
-            let marker = try XCTUnwrap(overlay.markerOrigins.first)
-            XCTAssertTrue(textView.bounds.contains(overlay.convert(marker, to: textView)))
-            let label = try XCTUnwrap(overlay.subviews.compactMap { $0 as? UILabel }.first)
-            XCTAssertFalse(label.isHidden)
-            XCTAssertEqual(label.text, "...")
+            textView.layoutIfNeeded()
+            let fragment = try textFragment(in: textView, at: 0)
+            let marker = try XCTUnwrap(fragment.foldMarkerRect).offsetBy(
+                dx: fragment.layoutFragmentFrame.minX + textView.textContainerInset.left,
+                dy: fragment.layoutFragmentFrame.minY + textView.textContainerInset.top
+            )
+            XCTAssertTrue(textView.bounds.intersects(marker))
             XCTAssertEqual(controller.toggleFold(at: 0), .subtree)
-            XCTAssertTrue(overlay.markerOrigins.isEmpty)
+            textView.layoutIfNeeded()
+            XCTAssertNil(try textFragment(in: textView, at: 0).foldMarker)
+
         }
         if let document = controller.document {
             let closed = await document.close()
@@ -126,8 +200,9 @@ final class OrgEditingTests: XCTestCase {
         XCTAssertEqual(controller.toggleFold(at: secondLocation), .folded)
         window.layoutIfNeeded()
         textView.layoutIfNeeded()
-        let overlay = try XCTUnwrap(textView.subviews.compactMap { $0 as? FoldOverlayView }.first)
-        let originalMarker = try XCTUnwrap(overlay.markerOrigins.first)
+        let originalFragment = try textFragment(in: textView, at: secondLocation)
+        let originalMarkerY = originalFragment.layoutFragmentFrame.minY
+            + (try XCTUnwrap(originalFragment.foldMarkerRect)).minY
 
         let range = NSRange(location: (initialText as NSString).range(of: "Body").location, length: 0)
         let insertion = String(repeating: "wrapping words ", count: 12)
@@ -138,8 +213,10 @@ final class OrgEditingTests: XCTestCase {
         controller.textViewDidChange(textView)
         textView.layoutIfNeeded()
 
-        let movedMarker = try XCTUnwrap(overlay.markerOrigins.first)
-        XCTAssertGreaterThan(movedMarker.y, originalMarker.y)
+        let movedFragment = try textFragment(in: textView, at: secondLocation + insertion.utf16.count)
+        let movedMarkerY = movedFragment.layoutFragmentFrame.minY
+            + (try XCTUnwrap(movedFragment.foldMarkerRect)).minY
+        XCTAssertGreaterThan(movedMarkerY, originalMarkerY)
         textView.selectedRange = NSRange(
             location: secondLocation + insertion.utf16.count,
             length: 0

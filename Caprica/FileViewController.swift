@@ -79,7 +79,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private var pendingBlockInvalidationStart: Int?
     private let blockStateCache = OrgBlockParser.Cache()
     private let foldState = OrgFolding.State()
-    private var updatingFoldMarkers = false
     private struct ExpandedSectionAnchor {
         let heading: OrgFolding.Heading
         let selection: NSRange
@@ -94,7 +93,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         target: self,
         action: #selector(didTapCheckbox(_:))
     )
-    private let foldOverlayView = FoldOverlayView()
 
     private static let keyboardToolbarHeight: CGFloat = 44
     private static let keyboardToolbarSpacing: CGFloat = 8
@@ -158,7 +156,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.textLayoutManager?.delegate = self
         textView.didLayout = { [weak self] in
             self?.updateExpandedSectionScroll()
-            self?.updateFoldMarkers()
         }
         return textView
     }()
@@ -179,10 +176,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.translatesAutoresizingMaskIntoConstraints = false
         containerView.addSubview(textView)
         containerView.addSubview(keyboardToolbar)
-        // Keep fold markers in the scroll view's content coordinates. A sibling
-        // constrained to the keyboard guide gets its own animated resize and can
-        // visibly drift away from the text during keyboard transitions.
-        textView.addSubview(foldOverlayView)
 
         NSLayoutConstraint.activate([
             textView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
@@ -346,11 +339,11 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         keyboardToolbar.isHidden = false
         // Use the scroll inset for caret clearance throughout the document;
         // text-container padding would add extra space only after the last line.
-        textView.textContainerInset.bottom = 0
         let toolbarInset = Self.keyboardToolbarHeight + 2 * Self.keyboardToolbarSpacing
         textView.contentInset.bottom = toolbarInset
         textView.verticalScrollIndicatorInsets.bottom = toolbarInset
-        textView.scrollRangeToVisible(textView.selectedRange)
+        // UITextView reveals the caret as the keyboard changes its available
+        // space. A separate reveal here races that scroll with the old viewport.
         updateMarkerVisibility(for: textView.selectedRange)
         updateFoldButtonState()
         updateAutocapitalization()
@@ -359,7 +352,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     func textViewDidEndEditing(_ textView: UITextView) {
         releaseExpandedSectionAnchor()
         keyboardToolbar.isHidden = true
-        textView.textContainerInset.bottom = 16
         textView.contentInset.bottom = 0
         textView.verticalScrollIndicatorInsets.bottom = 0
         updateMarkerVisibility(for: nil)
@@ -434,7 +426,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             in: textView.textStorage.mutableString,
             blockStateCache: blockStateCache
         )
-        invalidateHighlighting(in: heading.contentRange)
+        invalidateHighlighting(in: NSUnionRange(heading.lineRange, heading.contentRange))
         textView.setNeedsLayout()
         updateFoldButtonState()
         if visibility != .folded {
@@ -458,13 +450,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
                 animated: false
             )
         }
-        // Collapsing a large subtree can invalidate the viewport that supplied
-        // the markers during layoutIfNeeded(), and restoring the offset above
-        // can move it again. Resolve the final viewport before querying heading
-        // rects instead of waiting for a scroll to trigger another layout.
-        textView.layoutIfNeeded()
-        textView.textLayoutManager?.textViewportLayoutController.layoutViewport()
-        updateFoldMarkers()
         return visibility
     }
 
@@ -587,100 +572,22 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         return nil
     }
 
-    private func headlineRects(for heading: OrgFolding.Heading) -> [CGRect] {
-        guard let textRange = textRange(for: heading.headlineRange) else {
-            return []
-        }
-        return textView.selectionRects(for: textRange)
-            .map(\.rect)
-            .filter { !$0.isEmpty && $0.width > 0 }
-    }
-
-    private func foldMarkerOrigin(
-        for heading: OrgFolding.Heading
-    ) -> CGPoint? {
-        let size = ("..." as NSString).size(withAttributes: [
-            .font: OrgTheme.headingFont()
-        ])
-        guard let origin = Self.foldMarkerOrigin(
-            after: headlineRects(for: heading),
-            markerSize: size
-        ) else { return nil }
-        return textView.convert(origin, to: foldOverlayView)
-    }
-
-    /// TextKit can associate a caret at the end of a headline with the following
-    /// hidden paragraph. Anchor the ellipsis to the last visual line of the visible
-    /// headline instead, including when a long headline wraps.
-    static func foldMarkerOrigin(
-        after headlineRects: [CGRect],
-        markerSize: CGSize
-    ) -> CGPoint? {
-        guard let lastRect = headlineRects.max(by: { lhs, rhs in
-            if abs(lhs.minY - rhs.minY) > 0.5 {
-                return lhs.minY < rhs.minY
-            }
-            return lhs.maxX < rhs.maxX
-        }) else { return nil }
-        return CGPoint(
-            x: lastRect.maxX,
-            y: lastRect.midY - markerSize.height / 2
-        )
-    }
-
     private func refreshFoldingAfterTextChange() {
         let changedRange = foldState.refresh(
             in: textView.textStorage.mutableString,
             blockStateCache: blockStateCache
         )
         if let changedRange {
-            invalidateHighlighting(in: changedRange)
+            // The preceding headline owns the marker for the changed body.
+            let start = textView.textStorage.mutableString.paragraphRange(for: NSRange(
+                location: max(0, changedRange.location - 1), length: 0
+            )).location
+            invalidateHighlighting(in: NSRange(
+                location: start, length: NSMaxRange(changedRange) - start
+            ))
         }
         updateFoldButtonState()
         textView.setNeedsLayout()
-    }
-
-    /// Runs after UITextView lays out its viewport, including body wrapping,
-    /// scrolling and marker visibility changes. Only on-screen headings need rects.
-    private func updateFoldMarkers() {
-        guard isViewLoaded, textView.bounds.height > 0, !updatingFoldMarkers else { return }
-        updatingFoldMarkers = true
-        defer { updatingFoldMarkers = false }
-        guard foldState.hasFoldMarkers,
-              let layoutManager = textView.textLayoutManager,
-              let contentManager = layoutManager.textContentManager,
-              let viewport = layoutManager.textViewportLayoutController.viewportRange else {
-            foldOverlayView.markerOrigins = []
-            return
-        }
-        let viewportRange = NSRange(
-            location: contentManager.offset(from: contentManager.documentRange.location, to: viewport.location),
-            length: contentManager.offset(from: viewport.location, to: viewport.endLocation)
-        )
-        let overlaySize = CGSize(
-            width: max(textView.bounds.width, textView.contentSize.width),
-            height: max(textView.bounds.height, textView.contentSize.height)
-        )
-        if foldOverlayView.frame != CGRect(origin: .zero, size: overlaySize) {
-            UIView.performWithoutAnimation {
-                foldOverlayView.frame = CGRect(origin: .zero, size: overlaySize)
-            }
-        }
-
-        let string = textView.textStorage.mutableString
-        var markerOrigins: [CGPoint] = []
-        for heading in foldState.visibleFoldableHeadings(
-            in: string,
-            blockStateCache: blockStateCache,
-            intersecting: viewportRange
-        ) {
-            let visibility = foldState.visibility(of: heading)
-            if visibility.showsFoldMarker,
-               let origin = foldMarkerOrigin(for: heading) {
-                markerOrigins.append(origin)
-            }
-        }
-        foldOverlayView.markerOrigins = markerOrigins
     }
 
     private func textRange(for range: NSRange) -> UITextRange? {
@@ -923,7 +830,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         blockStateCache.reset()
         foldState.reset()
         highlightingSelection = nil
-        foldOverlayView.markerOrigins = []
         updateFoldButtonState()
     }
 
@@ -966,7 +872,18 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         if foldState.isHidden(offset) {
             return FoldedTextLayoutFragment(textElement: textElement, range: nil)
         }
-        return TaskTextLayoutFragment(textElement: textElement, range: nil)
+        let fragment = TaskTextLayoutFragment(textElement: textElement, range: nil)
+        if foldState.hasFoldMarkers, let heading = foldState.heading(
+            at: offset,
+            in: textView.textStorage.mutableString,
+            blockStateCache: blockStateCache
+        ), foldState.visibility(of: heading).showsFoldMarker {
+            fragment.foldMarker = NSAttributedString(string: "...", attributes: [
+                .font: OrgTheme.headingFont(),
+                .foregroundColor: OrgTheme.blockDelimiterColor
+            ])
+        }
+        return fragment
     }
 
     /// Discards paragraphs built under different traits, so they are rebuilt with the
