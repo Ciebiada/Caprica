@@ -108,6 +108,29 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         return button
     }()
 
+    private lazy var todoButton: UIButton = {
+        let button = UIButton(type: .system)
+        button.tintColor = .label
+        button.setImage(UIImage(systemName: "checkmark.circle"), for: .normal)
+        button.accessibilityLabel = "Cycle TODO state"
+        button.addAction(UIAction { [weak self] _ in
+            guard let self, let edit = todoEditAtSelection() else { return }
+            pendingShortcut = nil
+            apply(edit)
+        }, for: .primaryActionTriggered)
+        button.isHidden = true
+        return button
+    }()
+
+    private func todoEditAtSelection() -> OrgEditing.Edit? {
+        OrgEditing.todoCycleEdit(
+            in: textView.textStorage.mutableString,
+            selectedRange: textView.selectedRange,
+            blockStateCache: blockStateCache,
+            features: features
+        )
+    }
+
     private lazy var keyboardToolbar: UIVisualEffectView = {
         let glass = UIGlassEffect(style: .regular)
         glass.isInteractive = true
@@ -124,19 +147,25 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         scrollView.isDirectionalLockEnabled = true
         bar.contentView.addSubview(scrollView)
 
-        scrollView.addSubview(foldButton)
+        let buttons = UIStackView(arrangedSubviews: [foldButton, todoButton])
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(buttons)
+        for button in [foldButton, todoButton] {
+            let width = button.widthAnchor.constraint(equalToConstant: 44)
+            width.priority = .defaultHigh
+            width.isActive = true
+        }
 
         NSLayoutConstraint.activate([
             scrollView.leadingAnchor.constraint(equalTo: bar.contentView.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: bar.contentView.trailingAnchor),
             scrollView.topAnchor.constraint(equalTo: bar.contentView.topAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bar.contentView.bottomAnchor),
-            foldButton.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 8),
-            foldButton.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -8),
-            foldButton.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
-            foldButton.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
-            foldButton.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
-            foldButton.widthAnchor.constraint(equalToConstant: 44)
+            buttons.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 8),
+            buttons.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -8),
+            buttons.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            buttons.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            buttons.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor)
         ])
         return bar
     }()
@@ -486,6 +515,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
     private func updateFoldButtonState() {
         guard isViewLoaded else { return }
+        todoButton.isHidden = todoEditAtSelection() == nil
         guard let heading = headingAtSelection() else {
             foldButton.isHidden = true
             return

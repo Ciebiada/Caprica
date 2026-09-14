@@ -236,8 +236,65 @@ enum OrgHighlighter {
             selectedRange: selectedRange,
             headingMarkerRange: headingMarkerRange
         ))
+        styles.append(contentsOf: planningStyles(
+            inLine: line, paragraphLocation: paragraphLocation,
+            features: features, selectedRange: selectedRange
+        ))
         return styles
     }
+
+    private static func planningStyles(
+        inLine line: String, paragraphLocation: Int,
+        features: OrgFeatures, selectedRange: NSRange?
+    ) -> [Style] {
+        let nsLine = line as NSString
+        guard let match = closedTimestampExpression.firstMatch(
+            in: line, range: NSRange(location: 0, length: nsLine.length)
+        ) else { return [] }
+        let timestamp = match.range(at: 2)
+        var styles = [Style(range: match.range(at: 1), attributes: [
+            .foregroundColor: OrgTheme.planningKeywordColor
+        ])]
+        let time = match.range(at: 4)
+        var date = match.range(at: 3)
+        if time.location != NSNotFound {
+            // Org Modern includes the separator in the date face so the two
+            // backgrounds meet while the plain-text timestamp keeps its space.
+            date.length = time.location - date.location
+        }
+        for (range, foreground, background, font) in [
+            (date, OrgTheme.inactiveDateColor, OrgTheme.inactiveDateHighlightColor, OrgTheme.bodyFont),
+            (time, OrgTheme.inactiveTimeColor, OrgTheme.inactiveTimeHighlightColor, OrgTheme.taskKeywordFont)
+        ] where range.location != NSNotFound {
+            styles.append(Style(range: range, attributes: [
+                .font: font, .foregroundColor: foreground, .orgTaskHighlight: background
+            ]))
+            for location in [range.location - 1, NSMaxRange(range) - 1] {
+                styles.append(Style(range: NSRange(location: location, length: 1), attributes: [
+                    .kern: OrgTheme.taskHighlightHorizontalPadding
+                ]))
+            }
+        }
+        if time.location != NSNotFound {
+            styles.append(Style(range: NSRange(location: time.location - 1, length: 1), attributes: [
+                .kern: 2 * OrgTheme.taskHighlightHorizontalPadding
+            ]))
+        }
+        if features.hideEmphasisMarkers && !selection(
+            selectedRange, touches: timestamp, paragraphLocation: paragraphLocation
+        ) {
+            for location in [timestamp.location, NSMaxRange(timestamp) - 1] {
+                styles.append(Style(range: NSRange(location: location, length: 1), attributes: [
+                    .font: OrgTheme.hiddenMarkerFont, .foregroundColor: UIColor.clear
+                ]))
+            }
+        }
+        return styles
+    }
+
+    private static let closedTimestampExpression = try! NSRegularExpression(
+        pattern: #"^[ \t]*(?:(?:SCHEDULED:|DEADLINE:)[ \t]*<[^>\r\n]+>[ \t]+)*(CLOSED:)[ \t]*(\[(\d{4}-\d{2}-\d{2}(?:[ \t]+[^\d\s\]]+)?)(?:[ \t]+(\d{1,2}:\d{2}(?:-\d{1,2}:\d{2})?))?\])"#
+    )
 
     private static func headingStyles(
         match: NSTextCheckingResult?,

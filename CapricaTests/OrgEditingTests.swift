@@ -4,6 +4,106 @@ import UIKit
 
 @MainActor
 final class OrgEditingTests: XCTestCase {
+    func testTodoCyclePreservesCaretAndUsesDeclaredOrder() throws {
+        let cases: [(String, String)] = [
+            ("* |", "* TODO |"),
+            ("* TODO |", "* DONE |"),
+            ("* DONE |", "* |"),
+            ("** A😀| title", "** TODO A😀| title"),
+            ("|* Title", "|* TODO Title"),
+            ("* TODO|", "* DONE |")
+        ]
+        for (before, after) in cases {
+            let caret = (before as NSString).range(of: "|").location
+            let source = before.replacingOccurrences(of: "|", with: "") as NSString
+            let edit = try XCTUnwrap(OrgEditing.todoCycleEdit(
+                in: source, selectedRange: NSRange(location: caret, length: 0),
+                blockStateCache: OrgBlockParser.Cache(), features: OrgFeatures(logDone: false)
+            ))
+            let result = NSMutableString(string: source as String)
+            result.replaceCharacters(in: edit.range, with: edit.replacement)
+            result.insert("|", at: edit.selectedRange.location)
+            XCTAssertEqual(result as String, after)
+        }
+        let custom = "#+TODO: ZETA ALPHA | FINISHED\n* ALPHA Title" as NSString
+        let edit = try XCTUnwrap(OrgEditing.todoCycleEdit(
+            in: custom, selectedRange: NSRange(location: custom.length, length: 0),
+            blockStateCache: OrgBlockParser.Cache(), features: OrgFeatures(logDone: false)
+        ))
+        XCTAssertEqual(edit.replacement, "FINISHED")
+    }
+
+    func testTodoCycleOnlyAppliesToHeadlines() {
+        for text in ["Body", "* Heading\nBody", "  * List", "#+BEGIN_SRC text\n* Fake", "#+BEGIN_QUOTE\n* Fake"] {
+            XCTAssertNil(OrgEditing.todoCycleEdit(
+                in: text as NSString, selectedRange: NSRange(location: text.utf16.count, length: 0),
+                blockStateCache: OrgBlockParser.Cache()
+            ))
+        }
+    }
+
+    func testClosedTimestampMatchesEmacsPlanningBehavior() throws {
+        let stamp = "CLOSED: [2026-09-14 Mon 10:30]"
+        let cases: [(String, String)] = [
+            ("* TODO A😀| title", "* DONE A😀| title\n" + stamp),
+            ("* TODO |\nBody", "* DONE |\n" + stamp + "\nBody"),
+            ("** TODO |\n:PROPERTIES:\n:ID: abc\n:END:", "** DONE |\n" + stamp + "\n:PROPERTIES:\n:ID: abc\n:END:"),
+            ("* TODO |\nSCHEDULED: <2026-09-15 Tue>\nBody", "* DONE |\n" + stamp + " SCHEDULED: <2026-09-15 Tue>\nBody"),
+            ("* DONE |\n" + stamp + "\nBody", "* |\nBody"),
+            ("* DONE |\n" + stamp, "* |"),
+            ("* DONE |\n" + stamp + "\n", "* |\n"),
+            ("* DONE |\n" + stamp + " DEADLINE: <2026-09-15 Tue>", "* |\nDEADLINE: <2026-09-15 Tue>"),
+            ("* DONE |\nSCHEDULED: <2026-09-15 Tue> " + stamp, "* |\nSCHEDULED: <2026-09-15 Tue>"),
+            ("* TODO |\r\nBody", "* DONE |\r\n" + stamp + "\r\nBody"),
+            ("* DONE |\nBody\n" + stamp, "* |\nBody\n" + stamp),
+            ("* TODO |\n" + stamp + "\n* Child", "* DONE |\n" + stamp + "\n* Child")
+        ]
+        let now = ISO8601DateFormatter().date(from: "2026-09-14T10:30:00Z")!
+        for (before, expected) in cases {
+            let caret = (before as NSString).range(of: "|").location
+            let source = before.replacingOccurrences(of: "|", with: "") as NSString
+            let edit = try XCTUnwrap(OrgEditing.todoCycleEdit(
+                in: source, selectedRange: NSRange(location: caret, length: 0),
+                blockStateCache: OrgBlockParser.Cache(), now: now, timeZone: TimeZone(secondsFromGMT: 0)!
+            ))
+            let result = NSMutableString(string: source as String)
+            result.replaceCharacters(in: edit.range, with: edit.replacement)
+            result.insert("|", at: edit.selectedRange.location)
+            XCTAssertEqual(result as String, expected, before)
+        }
+    }
+
+    func testCustomCompletedStatesKeepOriginalClosedTime() throws {
+        let directive = "#+TODO: NEXT WAIT | FINISHED CANCELED\n"
+        let stamp = "CLOSED: [2020-01-01 Wed 10:00]"
+        for (before, expected) in [
+            (directive + "* FINISHED Title\n" + stamp, directive + "* CANCELED Title\n" + stamp),
+            (directive + "* CANCELED Title\n" + stamp, directive + "* Title"),
+            (directive + "* NEXT Title\n" + stamp, directive + "* WAIT Title")
+        ] {
+            let source = before as NSString
+            let edit = try XCTUnwrap(OrgEditing.todoCycleEdit(
+                in: source, selectedRange: NSRange(location: source.range(of: "Title").location, length: 5),
+                blockStateCache: OrgBlockParser.Cache()
+            ))
+            let result = source.replacingCharacters(in: edit.range, with: edit.replacement) as NSString
+            XCTAssertEqual(result as String, expected)
+            XCTAssertEqual(result.substring(with: edit.selectedRange), "Title")
+        }
+    }
+
+    func testCustomStateClosesUsingLocalTime() throws {
+        let source = "#+TODO: NEXT | FINISHED\n* NEXT Title" as NSString
+        let edit = try XCTUnwrap(OrgEditing.todoCycleEdit(
+            in: source, selectedRange: NSRange(location: source.length, length: 0),
+            blockStateCache: OrgBlockParser.Cache(),
+            now: ISO8601DateFormatter().date(from: "2026-09-14T23:30:00Z")!,
+            timeZone: TimeZone(identifier: "Europe/Warsaw")!
+        ))
+        XCTAssertEqual(source.replacingCharacters(in: edit.range, with: edit.replacement),
+                       "#+TODO: NEXT | FINISHED\n* FINISHED Title\nCLOSED: [2026-09-15 Tue 01:30]")
+    }
+
     func testStartupFoldMarkersSurviveOpeningAnotherFileWithoutFocusing() async throws {
         let foldedText = "#+STARTUP: overview\n* Short\nHidden body\n* "
             + String(repeating: "Wrapped heading ", count: 8) + "\nHidden body"

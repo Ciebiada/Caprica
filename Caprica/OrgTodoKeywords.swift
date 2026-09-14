@@ -2,10 +2,11 @@ import Foundation
 
 /// File-local task states from the simple #+TODO: syntax.
 struct OrgTodoKeywords: Equatable {
+    let ordered: [String]
     let active: Set<String>
     let completed: Set<String>
 
-    static let `default` = OrgTodoKeywords(active: ["TODO"], completed: ["DONE"])
+    static let `default` = OrgTodoKeywords(ordered: ["TODO", "DONE"], active: ["TODO"], completed: ["DONE"])
 
     func contains(_ keyword: String) -> Bool {
         active.contains(keyword) || completed.contains(keyword)
@@ -14,6 +15,7 @@ struct OrgTodoKeywords: Equatable {
     static func parse(in string: NSString, blockStateCache: OrgBlockParser.Cache) -> Self {
         var active: Set<String> = []
         var completed: Set<String> = []
+        var ordered: [String] = []
         var found = false
         for match in directiveExpression.matches(
             in: string as String, range: NSRange(location: 0, length: string.length)
@@ -31,11 +33,14 @@ struct OrgTodoKeywords: Equatable {
             let pending = tokens[..<split]
             let done = tokens[(separator.map { $0 + 1 } ?? split)...]
             guard !pending.isEmpty || !done.isEmpty else { continue }
+            for token in tokens where token != "|" && !ordered.contains(token) {
+                ordered.append(token)
+            }
             found = true
             active.formUnion(pending)
             completed.formUnion(done)
         }
-        return found ? Self(active: active, completed: completed) : .default
+        return found ? Self(ordered: ordered, active: active, completed: completed) : .default
     }
 
     static func directives(in string: NSString) -> [String] {

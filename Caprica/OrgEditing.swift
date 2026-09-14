@@ -118,6 +118,153 @@ enum OrgEditing {
         return Edit(range: stateRange, replacement: replacement, selectedRange: selectedRange)
     }
 
+    /// Cycles a headline through its file's states, then back to no state.
+    static func todoCycleEdit(
+        in string: NSString,
+        selectedRange: NSRange,
+        blockStateCache: OrgBlockParser.Cache,
+        features: OrgFeatures = .default,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> Edit? {
+        guard selectedRange.location >= 0,
+              NSMaxRange(selectedRange) <= string.length,
+              let line = LineContext(in: string, selectedRange: selectedRange),
+              NSMaxRange(selectedRange) <= line.contentEnd,
+              let prefix = headingPrefix(in: line.text),
+              case .ordinary = OrgBlockParser.paragraph(
+                for: line.range, in: string, cache: blockStateCache
+              ) else { return nil }
+        let todoKeywords = blockStateCache.todoKeywords(in: string)
+        let keywords = todoKeywords.ordered
+        guard let first = keywords.first else { return nil }
+        let start = line.range.location + prefix.utf16.count
+        let content = String(line.text.dropFirst(prefix.count))
+        let token = String(content.prefix { !isHorizontalWhitespace($0) })
+        let range: NSRange
+        let replacement: String
+        if let index = keywords.firstIndex(of: token) {
+            if index + 1 < keywords.count {
+                range = NSRange(location: start, length: token.utf16.count)
+                replacement = keywords[index + 1] + (content == token ? " " : "")
+            } else {
+                let trailingSpace = content.dropFirst(token.count).prefix { isHorizontalWhitespace($0) }
+                range = NSRange(location: start, length: token.utf16.count + trailingSpace.utf16.count)
+                replacement = ""
+            }
+        } else {
+            range = NSRange(location: start, length: 0)
+            replacement = first + " "
+        }
+        func shifted(_ offset: Int) -> Int {
+            if offset < range.location { return offset }
+            if offset >= NSMaxRange(range) {
+                return offset + replacement.utf16.count - range.length
+            }
+            return range.location + min(offset - range.location, replacement.utf16.count)
+        }
+        let selectionStart = shifted(selectedRange.location)
+        let stateEdit = Edit(
+            range: range, replacement: replacement,
+            selectedRange: NSRange(location: selectionStart, length: shifted(NSMaxRange(selectedRange)) - selectionStart)
+        )
+        let nextState = replacement.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? ""
+        guard let closedEdit = closedTimestampEdit(
+            in: string, headline: line.range,
+            wasDone: todoKeywords.completed.contains(token),
+            isDone: todoKeywords.completed.contains(nextState),
+            logDone: features.logDone, now: now, timeZone: timeZone
+        ) else { return stateEdit }
+        // A single transaction keeps the state, planning line and caret together on undo.
+        let combinedRange = NSUnionRange(range, closedEdit.range)
+        let combined = NSMutableString(string: string.substring(with: combinedRange))
+        combined.replaceCharacters(
+            in: NSRange(location: closedEdit.range.location - combinedRange.location, length: closedEdit.range.length),
+            with: closedEdit.replacement
+        )
+        combined.replaceCharacters(
+            in: NSRange(location: range.location - combinedRange.location, length: range.length),
+            with: replacement
+        )
+        return Edit(range: combinedRange, replacement: combined as String, selectedRange: stateEdit.selectedRange)
+    }
+
+    private static func closedTimestampEdit(
+        in string: NSString, headline: NSRange,
+        wasDone: Bool, isDone: Bool, logDone: Bool,
+        now: Date, timeZone: TimeZone
+    ) -> (range: NSRange, replacement: String)? {
+        guard !isDone || (!wasDone && logDone) else { return nil }
+        let fullHeadline = string.lineRange(for: headline)
+        let nextStart = NSMaxRange(fullHeadline)
+        let hasNewline = nextStart > NSMaxRange(headline)
+        let newline = hasNewline
+            ? string.substring(with: NSRange(location: NSMaxRange(headline), length: nextStart - NSMaxRange(headline)))
+            : (string.contains("\r\n") ? "\r\n" : "\n")
+        let nextLine = lineRange(in: string, containing: nextStart)
+        let nextText = string.substring(with: nextLine)
+        let planning = planningLineExpression.firstMatch(
+            in: nextText, range: NSRange(location: 0, length: (nextText as NSString).length)
+        ) != nil
+        let closed = planning ? closedFieldExpression.firstMatch(
+            in: nextText, range: NSRange(location: 0, length: (nextText as NSString).length)
+        ) : nil
+        let timestamp: String
+        if isDone {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.timeZone = timeZone
+            formatter.dateFormat = "yyyy-MM-dd EEE HH:mm"
+            timestamp = "CLOSED: [" + formatter.string(from: now) + "]"
+        } else {
+            timestamp = ""
+        }
+        if let closed {
+            let remainder = (nextText as NSString).replacingCharacters(in: closed.range, with: "")
+            if !isDone && remainder.trimmingCharacters(in: .whitespaces).isEmpty {
+                var removal = string.lineRange(for: nextLine)
+                // At EOF remove the preceding newline too, as Org does.
+                if NSMaxRange(removal) == string.length && NSMaxRange(nextLine) == string.length {
+                    removal = NSRange(location: NSMaxRange(headline), length: string.length - NSMaxRange(headline))
+                }
+                return (removal, "")
+            }
+            if isDone {
+                let indentation = String(nextText.prefix { $0 == " " || $0 == "\t" })
+                let fields = remainder.trimmingCharacters(in: .whitespaces)
+                return (nextLine, indentation + timestamp + (fields.isEmpty ? "" : " " + fields))
+            }
+            var removal = closed.range
+            let ns = nextText as NSString
+            while NSMaxRange(removal) < ns.length,
+                  [32, 9].contains(ns.character(at: NSMaxRange(removal))) {
+                removal.length += 1
+            }
+            if NSMaxRange(removal) == ns.length {
+                while removal.location > 0, [32, 9].contains(ns.character(at: removal.location - 1)) {
+                    removal.location -= 1
+                    removal.length += 1
+                }
+            }
+            return (NSRange(location: nextStart + removal.location, length: removal.length), timestamp)
+        }
+        guard isDone else { return nil }
+        if planning {
+            let indentation = nextText.prefix { $0 == " " || $0 == "\t" }.utf16.count
+            return (NSRange(location: nextStart + indentation, length: 0), timestamp + " ")
+        }
+        return (NSRange(location: nextStart, length: 0),
+                hasNewline ? timestamp + newline : newline + timestamp)
+    }
+
+    private static let planningLineExpression = try! NSRegularExpression(
+        pattern: #"^[ \t]*(?:CLOSED:|SCHEDULED:|DEADLINE:)[ \t]*[\[<]"#
+    )
+    private static let closedFieldExpression = try! NSRegularExpression(
+        pattern: #"\bCLOSED:[ \t]*\[[^\]\r\n]+\]"#
+    )
+
     /// The line and prefix at `caret`, when the caret sits at the point where the
     /// line's own text begins.
     private static func prefixEndingAtCaret(

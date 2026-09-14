@@ -27,6 +27,9 @@ nonisolated struct OrgFeatures: Equatable {
     /// selection touches their markup. The markers remain in the plain-text document.
     var hideEmphasisMarkers = true
 
+    /// Record an inactive CLOSED timestamp when a task enters a completed state.
+    var logDone = true
+
     /// Everything on, as it is until a config says otherwise.
     static let `default` = OrgFeatures()
 }

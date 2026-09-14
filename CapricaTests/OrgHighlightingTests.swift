@@ -10,6 +10,29 @@ import UIKit
 /// actually reaches layout, and that an edit rebuilds only the line it touched.
 @MainActor
 final class OrgHighlightingTests: XCTestCase {
+    func testClosedTimestampUsesOrgModernDateAndTimeHighlights() throws {
+        let line = "CLOSED: [2026-09-14 Mon 10:30] SCHEDULED: <2026-09-15 Tue>"
+        let styles = OrgHighlighter.styles(inLine: line)
+        let keyword = try XCTUnwrap(styles.first { $0.attributes[.foregroundColor] as? UIColor == OrgTheme.planningKeywordColor })
+        XCTAssertEqual((line as NSString).substring(with: keyword.range), "CLOSED:")
+        let highlights = styles.filter { $0.attributes[.orgTaskHighlight] != nil }
+        XCTAssertEqual(highlights.count, 2)
+        XCTAssertEqual((line as NSString).substring(with: highlights[0].range), "2026-09-14 Mon ")
+        XCTAssertEqual(highlights[0].attributes[.orgTaskHighlight] as? UIColor, OrgTheme.inactiveDateHighlightColor)
+        XCTAssertEqual((line as NSString).substring(with: highlights[1].range), "10:30")
+        XCTAssertEqual(highlights[1].attributes[.orgTaskHighlight] as? UIColor, OrgTheme.inactiveTimeHighlightColor)
+    }
+
+    func testClosedTimestampIsNotStyledInsideSourceBlocksOrProse() {
+        let text = "#+BEGIN_SRC text\nCLOSED: [2026-09-14 Mon 10:30]\n#+END_SRC" as NSString
+        XCTAssertFalse(OrgHighlighter.styles(
+            forParagraph: text.range(of: "CLOSED: [2026-09-14 Mon 10:30]"),
+            in: text, blockStateCache: OrgBlockParser.Cache()
+        ).contains { $0.attributes[.orgTaskHighlight] != nil })
+        XCTAssertFalse(OrgHighlighter.styles(inLine: "Mention CLOSED: [2026-09-14 Mon 10:30]")
+            .contains { $0.attributes[.orgTaskHighlight] != nil })
+    }
+
     func testFileLocalTodoKeywordsStyleHeadlinesBeforeTheDirective() throws {
         let text = "* FEEDBACK Review\n* CANCELED Drop\n* TODO Ordinary\n* VERIFYING Ordinary\n#+TODO: TODO FEEDBACK VERIFY | DONE CANCELED\n" as NSString
         let cache = OrgBlockParser.Cache()
