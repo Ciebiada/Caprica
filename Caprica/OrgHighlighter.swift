@@ -68,15 +68,17 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
     }
 
     static func highlightRect(for range: NSRange, in line: NSTextLineFragment) -> CGRect {
-        // TextKit puts the insertion position halfway through the preceding
-        // character's extra kerning. The glyph itself starts after all of it.
-        let leadingKern = range.location > line.characterRange.location
-            ? (line.attributedString.attribute(
-                .kern, at: range.location - 1, effectiveRange: nil
+        func kern(at location: Int) -> CGFloat {
+            guard NSLocationInRange(location, line.characterRange) else { return 0 }
+            return (line.attributedString.attribute(
+                .kern, at: location, effectiveRange: nil
             ) as? NSNumber)?.doubleValue ?? 0
-            : 0
-        let start = line.locationForCharacter(at: range.location).x + leadingKern / 2
-        let end = line.locationForCharacter(at: NSMaxRange(range)).x
+        }
+
+        // TextKit puts the insertion position halfway through the preceding
+        // character's extra kerning. Recover the glyph edges before adding padding.
+        let start = line.locationForCharacter(at: range.location).x + kern(at: range.location - 1) / 2
+        let end = line.locationForCharacter(at: NSMaxRange(range)).x - kern(at: NSMaxRange(range) - 1) / 2
         let bounds = line.typographicBounds
         return CGRect(
             x: bounds.minX + start,
@@ -266,44 +268,27 @@ enum OrgHighlighter {
             )
         ]
 
-        if keywordRange.location != NSNotFound {
-            // The background extends beyond the glyphs. Increase the surrounding
-            // separators' advances by the same amount so the chip does not consume
-            // the normal word-sized gaps on either side.
-            let leadingSeparatorRange = NSRange(
-                location: keywordRange.location - 1,
-                length: 1
-            )
-            let leadingSeparator = nsLine.substring(with: leadingSeparatorRange)
-            if leadingSeparator == " " || leadingSeparator == "\t" {
-                styles.append(Style(
-                    range: leadingSeparatorRange,
-                    attributes: [.kern: OrgTheme.taskHighlightHorizontalPadding]
-                ))
-            }
+        guard keywordRange.location != NSNotFound else { return styles }
 
+        styles.append(Style(
+            range: keywordRange,
+            attributes: [
+                .font: OrgTheme.taskKeywordFont,
+                .foregroundColor: isDone ? OrgTheme.doneColor : OrgTheme.todoColor,
+                .orgTaskHighlight: isDone
+                    ? OrgTheme.doneHighlightColor
+                    : OrgTheme.todoHighlightColor
+            ]
+        ))
+
+        // The heading pattern guarantees separators on both sides. Reserve the
+        // chip's padding before and after its glyphs. Keep right padding off the
+        // trailing space so the end-of-line caret includes it before typing a title.
+        for location in [keywordRange.location - 1, NSMaxRange(keywordRange) - 1] {
             styles.append(Style(
-                range: keywordRange,
-                attributes: [
-                    .font: OrgTheme.taskKeywordFont,
-                    .foregroundColor: isDone ? OrgTheme.doneColor : OrgTheme.todoColor,
-                    .orgTaskHighlight: isDone
-                        ? OrgTheme.doneHighlightColor
-                        : OrgTheme.todoHighlightColor
-                ]
+                range: NSRange(location: location, length: 1),
+                attributes: [.kern: OrgTheme.taskHighlightHorizontalPadding]
             ))
-
-            let separatorLocation = NSMaxRange(keywordRange)
-            if separatorLocation < nsLine.length {
-                let separatorRange = NSRange(location: separatorLocation, length: 1)
-                let separator = nsLine.substring(with: separatorRange)
-                if separator == " " || separator == "\t" {
-                    styles.append(Style(
-                        range: separatorRange,
-                        attributes: [.kern: OrgTheme.taskHighlightHorizontalPadding]
-                    ))
-                }
-            }
         }
         return styles
     }
@@ -524,9 +509,11 @@ enum OrgHighlighter {
     }
 
     /// A headline: leading stars, then whitespace or the end of the line, optionally
-    /// followed by a task keyword. `.` stops before the paragraph's line break.
+    /// followed by a task keyword terminated by a space or tab. Wait for that
+    /// separator before applying the task chip while typing.
+    /// `.` stops before the paragraph's line break.
     private static let headingExpression = try! NSRegularExpression(
-        pattern: #"(?m)^(\*+)(?=[\t ]|$)(?:[\t ]+([^\s]+)(?=[\t ]|$))?.*"#
+        pattern: #"(?m)^(\*+)(?=[\t ]|$)(?:[\t ]+([^\s]+)(?=[\t ]))?.*"#
     )
 
     /// A colon distinguishes real Org keywords from ordinary text that happens to

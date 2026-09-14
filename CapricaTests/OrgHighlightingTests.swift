@@ -257,6 +257,21 @@ final class OrgHighlightingTests: XCTestCase {
         XCTAssertNil(keywordAttributes("* Nothing here\n"))
     }
 
+    func testTaskChipWaitsForKeywordSeparator() {
+        for keyword in ["TODO", "DONE"] {
+            for suffix in ["", "\n", "\r\n", "s "] {
+                let styles = OrgHighlighter.styles(inLine: "* \(keyword)\(suffix)")
+                XCTAssertFalse(styles.contains { $0.attributes[.orgTaskHighlight] != nil })
+                XCTAssertFalse(styles.contains { $0.attributes[.kern] != nil })
+            }
+            for suffix in [" ", "\t", " \n", " Title"] {
+                let styles = OrgHighlighter.styles(inLine: "* \(keyword)\(suffix)")
+                XCTAssertTrue(styles.contains { $0.attributes[.orgTaskHighlight] != nil })
+                XCTAssertEqual(styles.filter { $0.attributes[.kern] != nil }.count, 2)
+            }
+        }
+    }
+
     func testDoneMutesTheWholeHeadline() throws {
         let style = try XCTUnwrap(OrgHighlighter.styles(
             inLine: "** DONE Finished heading\n"
@@ -273,8 +288,8 @@ final class OrgHighlightingTests: XCTestCase {
                 $0.attributes[.kern] != nil
             }
             XCTAssertEqual(spacing.count, 2)
+            XCTAssertEqual(spacing.map { $0.range.location }, [1, 5])
             for style in spacing {
-                XCTAssertEqual((line as NSString).substring(with: style.range), " ")
                 XCTAssertEqual(
                     style.attributes[.kern] as? CGFloat,
                     OrgTheme.taskHighlightHorizontalPadding
@@ -283,7 +298,31 @@ final class OrgHighlightingTests: XCTestCase {
         }
     }
 
-    func testTaskBackgroundPaddingDoesNotIncludeSeparatorKerning() throws {
+    func testTaskTitleStartsAtTheExistingCaretPosition() throws {
+        for keyword in ["TODO", "DONE"] {
+            let prefix = "* \(keyword) "
+            var positions: [CGFloat] = []
+            for suffix in ["", "x"] {
+                let string = prefix + suffix
+                let text = NSMutableAttributedString(string: string, attributes: OrgTheme.bodyAttributes)
+                for style in OrgHighlighter.styles(inLine: string) {
+                    text.addAttributes(style.attributes, range: style.range)
+                }
+                let storage = NSTextContentStorage()
+                let manager = NSTextLayoutManager()
+                storage.addTextLayoutManager(manager)
+                manager.textContainer = NSTextContainer(size: CGSize(width: 500, height: 500))
+                storage.textStorage?.setAttributedString(text)
+                manager.ensureLayout(for: storage.documentRange)
+                let fragment = try XCTUnwrap(manager.textLayoutFragment(for: storage.documentRange.location))
+                let line = try XCTUnwrap(fragment.textLineFragments.first)
+                positions.append(line.locationForCharacter(at: prefix.utf16.count).x)
+            }
+            XCTAssertEqual(positions[0], positions[1], accuracy: 0.01, keyword)
+        }
+    }
+
+    func testTaskBackgroundPaddingDoesNotIncludeKerning() throws {
         for keyword in ["TODO", "DONE"] {
             var rects: [CGRect] = []
             for spacing: CGFloat in [0, OrgTheme.taskHighlightHorizontalPadding] {
@@ -293,7 +332,7 @@ final class OrgHighlightingTests: XCTestCase {
                 )
                 let keywordRange = NSRange(location: 2, length: keyword.utf16.count)
                 text.addAttribute(.font, value: OrgTheme.taskKeywordFont, range: keywordRange)
-                for location in [1, NSMaxRange(keywordRange)] {
+                for location in [1, NSMaxRange(keywordRange) - 1] {
                     text.addAttribute(.kern, value: spacing, range: NSRange(location: location, length: 1))
                 }
                 let storage = NSTextContentStorage()
