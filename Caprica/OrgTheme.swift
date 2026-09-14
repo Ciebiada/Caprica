@@ -151,11 +151,11 @@ enum OrgTheme {
             verbatimBackgroundColor: .clear
         )
 
-        /// Catppuccin Latte in light appearance and Mocha with the OLED base
-        /// override from catppuccin/nix in dark appearance. Org face choices
+        /// Catppuccin Latte in light appearance and Mocha in dark appearance,
+        /// with the system background to match the file list. Org face choices
         /// mirror catppuccin-theme for Emacs.
         static let oledpuccin = Palette(
-            backgroundColor: dynamicColor(light: 0xEFF1F5, dark: 0x000000),
+            backgroundColor: .systemBackground,
             textColor: dynamicColor(light: 0x4C4F69, dark: 0xCDD6F4),
             headingColors: [
                 dynamicColor(light: 0xD20F39, dark: 0xF38BA8), // red
