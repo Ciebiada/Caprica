@@ -146,6 +146,37 @@ enum OrgFolding {
     /// object only tracks which headline offsets are collapsed and the ranges those
     /// folds currently hide.
     final class State {
+        struct Snapshot {
+            fileprivate var collapsed: Set<Int>
+            fileprivate var sections: Set<Int>
+            fileprivate var children: Set<Int>
+            fileprivate var concealed: [NSRange]
+
+            func moving(_ move: OrgReordering.Move) -> Snapshot {
+                Snapshot(
+                    collapsed: Set(collapsed.map { move.location(afterMoving: $0) }),
+                    sections: Set(sections.map { move.location(afterMoving: $0) }),
+                    children: Set(children.map { move.location(afterMoving: $0) }),
+                    concealed: concealed.flatMap { move.ranges(afterMoving: $0) }
+                )
+            }
+        }
+
+        func snapshot() -> Snapshot {
+            Snapshot(collapsed: collapsedLocations, sections: sectionCollapsedLocations,
+                     children: childrenLocations, concealed: concealedRanges)
+        }
+
+        func restore(_ snapshot: Snapshot) {
+            collapsedLocations = snapshot.collapsed
+            sectionCollapsedLocations = snapshot.sections
+            childrenLocations = snapshot.children
+            concealedRanges = snapshot.concealed
+            outlineCache = nil
+            hiddenRanges = []
+            hiddenRangesNeedRefresh = true
+        }
+
         private var collapsedLocations: Set<Int> = []
         /// Headings whose own entry text is hidden while following subheadings stay
         /// visible. This is the extra state needed by Org's CONTENT visibility.

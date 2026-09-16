@@ -30,9 +30,11 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     /// serve as the undo manager's target.
     private final class EditUndoTransaction {
         let edits: [OrgEditing.Edit]
+        let folds: OrgFolding.State.Snapshot?
 
-        init(edits: [OrgEditing.Edit]) {
+        init(edits: [OrgEditing.Edit], folds: OrgFolding.State.Snapshot? = nil) {
             self.edits = edits
+            self.folds = folds
         }
     }
 
@@ -79,6 +81,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private var pendingBlockInvalidationStart: Int?
     private let blockStateCache = OrgBlockParser.Cache()
     private let foldState = OrgFolding.State()
+    private var reorderInteraction: OrgReorderInteraction?
     private struct ExpandedSectionAnchor {
         let heading: OrgFolding.Heading
         let selection: NSRange
@@ -234,6 +237,16 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         title = file.name
         navigationItem.largeTitleDisplayMode = .never
         textView.delegate = self
+        let reorder = OrgReorderInteraction(textView: textView, folds: foldState, cache: blockStateCache)
+        reorder.isEnabled = { [weak self] in self?.features.dragToReorder == true }
+        reorder.performMove = { [weak self] move in
+            guard let self else { return }
+            pendingShortcut = nil
+            textView.undoManager?.beginUndoGrouping()
+            apply(move.edit, restoringFolds: foldState.snapshot().moving(move))
+            textView.undoManager?.endUndoGrouping()
+        }
+        reorderInteraction = reorder
         checkboxTapGestureRecognizer.delegate = self
         let textTapGestureRecognizers = (textView.gestureRecognizers ?? []).compactMap {
             $0 as? UITapGestureRecognizer
@@ -993,11 +1006,13 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     @discardableResult
     private func apply(
         _ edit: OrgEditing.Edit,
-        additionalUndoEdits: [OrgEditing.Edit] = []
+        additionalUndoEdits: [OrgEditing.Edit] = [],
+        restoringFolds: OrgFolding.State.Snapshot? = nil
     ) -> EditUndoTransaction {
         prepareTextChange(replacing: edit.range, with: edit.replacement)
         let transaction = EditUndoTransaction(
-            edits: [inverse(for: edit)] + additionalUndoEdits
+            edits: [inverse(for: edit)] + additionalUndoEdits,
+            folds: restoringFolds == nil ? nil : foldState.snapshot()
         )
 
         textView.undoManager?.registerUndo(withTarget: transaction) { [weak self, transaction] _ in
@@ -1006,10 +1021,10 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
                 pendingShortcut = nil
             }
             for undoEdit in transaction.edits {
-                apply(undoEdit)
+                apply(undoEdit, restoringFolds: transaction.folds)
             }
         }
-        textView.undoManager?.setActionName("Typing")
+        textView.undoManager?.setActionName(restoringFolds == nil ? "Typing" : "Move Line or Heading")
 
         // Typed with the attributes UIKit would have used, rather than as bare
         // characters: an insertion into empty storage has no neighbouring run to
@@ -1021,6 +1036,11 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
                 attributes: textView.typingAttributes
             )
         )
+        if let restoringFolds {
+            foldState.restore(restoringFolds)
+            _ = foldState.refresh(in: textView.textStorage.mutableString, blockStateCache: blockStateCache)
+            invalidateHighlighting()
+        }
         foldState.revealCollapsedContent(
             containing: edit.selectedRange,
             in: textView.textStorage.mutableString,
@@ -1062,6 +1082,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         changeInLength delta: Int
     ) {
         guard editedMask.contains(.editedCharacters) else { return }
+        reorderInteraction?.textDidChange()
         releaseExpandedSectionAnchor()
         let pending = pendingTextChange
         pendingTextChange = nil

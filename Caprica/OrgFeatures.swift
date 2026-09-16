@@ -30,6 +30,9 @@ nonisolated struct OrgFeatures: Equatable {
     /// Record an inactive CLOSED timestamp when a task enters a completed state.
     var logDone = true
 
+    /// Long-press a line or heading to move it within the document.
+    var dragToReorder = true
+
     /// Everything on, as it is until a config says otherwise.
     static let `default` = OrgFeatures()
 }
