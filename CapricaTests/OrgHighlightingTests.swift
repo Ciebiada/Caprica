@@ -10,27 +10,61 @@ import UIKit
 /// actually reaches layout, and that an edit rebuilds only the line it touched.
 @MainActor
 final class OrgHighlightingTests: XCTestCase {
-    func testClosedTimestampUsesOrgModernDateAndTimeHighlights() throws {
-        let line = "CLOSED: [2026-09-14 Mon 10:30] SCHEDULED: <2026-09-15 Tue>"
+    func testPlanningTimestampsUseOrgModernActiveAndInactiveHighlights() {
+        let line = "SCHEDULED: <2026-09-15 Tue 09:00 +1w> DEADLINE: <2026-09-16 Wed -2d> CLOSED: [2026-09-14 Mon 10:30]"
         let styles = OrgHighlighter.styles(inLine: line)
-        let keyword = try XCTUnwrap(styles.first { $0.attributes[.foregroundColor] as? UIColor == OrgTheme.planningKeywordColor })
-        XCTAssertEqual((line as NSString).substring(with: keyword.range), "CLOSED:")
+        let keywords = styles.filter {
+            $0.attributes[.foregroundColor] as? UIColor == OrgTheme.planningKeywordColor
+        }
+        XCTAssertEqual(keywords.map { (line as NSString).substring(with: $0.range) }, [
+            "SCHEDULED:", "DEADLINE:", "CLOSED:"
+        ])
         let highlights = styles.filter { $0.attributes[.orgTaskHighlight] != nil }
-        XCTAssertEqual(highlights.count, 2)
-        XCTAssertEqual((line as NSString).substring(with: highlights[0].range), "2026-09-14 Mon ")
-        XCTAssertEqual(highlights[0].attributes[.orgTaskHighlight] as? UIColor, OrgTheme.inactiveDateHighlightColor)
-        XCTAssertEqual((line as NSString).substring(with: highlights[1].range), "10:30")
-        XCTAssertEqual(highlights[1].attributes[.orgTaskHighlight] as? UIColor, OrgTheme.inactiveTimeHighlightColor)
+        XCTAssertEqual(highlights.map { (line as NSString).substring(with: $0.range) }, [
+            "2026-09-15 Tue ", "09:00 +1w", "2026-09-16 Wed -2d", "2026-09-14 Mon ", "10:30"
+        ])
+        XCTAssertEqual(highlights[0].attributes[.orgTaskHighlight] as? UIColor,
+                       OrgTheme.activeDateHighlightColor)
+        XCTAssertEqual(highlights[1].attributes[.orgTaskHighlight] as? UIColor,
+                       OrgTheme.activeTimeHighlightColor)
+        XCTAssertEqual(highlights[2].attributes[.orgTaskHighlight] as? UIColor,
+                       OrgTheme.activeDateHighlightColor)
+        XCTAssertEqual(highlights[3].attributes[.orgTaskHighlight] as? UIColor,
+                       OrgTheme.inactiveDateHighlightColor)
+        XCTAssertEqual(highlights[4].attributes[.orgTaskHighlight] as? UIColor,
+                       OrgTheme.inactiveTimeHighlightColor)
     }
 
-    func testClosedTimestampIsNotStyledInsideSourceBlocksOrProse() {
-        let text = "#+BEGIN_SRC text\nCLOSED: [2026-09-14 Mon 10:30]\n#+END_SRC" as NSString
+    func testPlanningTimestampsRenderInAnyFieldOrder() {
+        for line in [
+            "CLOSED: [2026-09-14 Mon] SCHEDULED: <2026-09-15 Tue>",
+            "DEADLINE: <2026-09-16 Wed> CLOSED: [2026-09-14 Mon]",
+            "SCHEDULED: <2026-09-15 Tue> DEADLINE: <2026-09-16 Wed>"
+        ] {
+            let styles = OrgHighlighter.styles(inLine: line)
+            XCTAssertEqual(styles.filter {
+                $0.attributes[.foregroundColor] as? UIColor == OrgTheme.planningKeywordColor
+            }.count, 2, line)
+            XCTAssertEqual(styles.filter {
+                $0.attributes[.orgTaskHighlight] != nil
+            }.count, 2, line)
+        }
+    }
+
+    func testPlanningTimestampIsNotStyledInsideSourceBlocksOrProse() {
+        let text = "#+BEGIN_SRC text\nSCHEDULED: <2026-09-15 Tue>\n#+END_SRC" as NSString
         XCTAssertFalse(OrgHighlighter.styles(
-            forParagraph: text.range(of: "CLOSED: [2026-09-14 Mon 10:30]"),
+            forParagraph: text.range(of: "SCHEDULED: <2026-09-15 Tue>"),
             in: text, blockStateCache: OrgBlockParser.Cache()
         ).contains { $0.attributes[.orgTaskHighlight] != nil })
-        XCTAssertFalse(OrgHighlighter.styles(inLine: "Mention CLOSED: [2026-09-14 Mon 10:30]")
-            .contains { $0.attributes[.orgTaskHighlight] != nil })
+        for line in [
+            "Mention CLOSED: [2026-09-14 Mon 10:30]",
+            "Mention SCHEDULED: <2026-09-15 Tue>",
+            "Mention DEADLINE: <2026-09-16 Wed>"
+        ] {
+            XCTAssertFalse(OrgHighlighter.styles(inLine: line)
+                .contains { $0.attributes[.orgTaskHighlight] != nil })
+        }
     }
 
     func testFileLocalTodoKeywordsStyleHeadlinesBeforeTheDirective() throws {

@@ -115,8 +115,12 @@ enum OrgTheme {
     static var doneHighlightColor: UIColor { current.doneHighlightColor }
     static var inlineCodeColor: UIColor { current.inlineCodeColor }
     static var verbatimBackgroundColor: UIColor { current.verbatimBackgroundColor }
-    // Catppuccin's org-special-keyword face and Org Modern's inactive date/time faces.
+    // Catppuccin's org-special-keyword face and Org Modern's date/time faces.
     static var planningKeywordColor: UIColor { dynamicColor(light: 0x8839EF, dark: 0xCBA6F7) }
+    static var activeDateColor: UIColor { dynamicColor(light: 0x000000, dark: 0xFFFFFF) }
+    static var activeDateHighlightColor: UIColor { dynamicColor(light: 0xE5E5E5, dark: 0x333333) }
+    static var activeTimeColor: UIColor { dynamicColor(light: 0xFFFFFF, dark: 0x000000) }
+    static var activeTimeHighlightColor: UIColor { dynamicColor(light: 0x595959, dark: 0xBFBFBF) }
     static var inactiveDateColor: UIColor { dynamicColor(light: 0x4D4D4D, dark: 0xB3B3B3) }
     static var inactiveDateHighlightColor: UIColor { dynamicColor(light: 0xE5E5E5, dark: 0x333333) }
     static var inactiveTimeColor: UIColor { dynamicColor(light: 0xF2F2F2, dark: 0x0D0D0D) }

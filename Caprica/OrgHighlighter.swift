@@ -248,52 +248,72 @@ enum OrgHighlighter {
         features: OrgFeatures, selectedRange: NSRange?
     ) -> [Style] {
         let nsLine = line as NSString
-        guard let match = closedTimestampExpression.firstMatch(
+        let matches = planningTimestampExpression.matches(
             in: line, range: NSRange(location: 0, length: nsLine.length)
-        ) else { return [] }
-        let timestamp = match.range(at: 2)
-        var styles = [Style(range: match.range(at: 1), attributes: [
-            .foregroundColor: OrgTheme.planningKeywordColor
-        ])]
-        let time = match.range(at: 4)
-        var date = match.range(at: 3)
-        if time.location != NSNotFound {
-            // Org Modern includes the separator in the date face so the two
-            // backgrounds meet while the plain-text timestamp keeps its space.
-            date.length = time.location - date.location
-        }
-        for (range, foreground, background, font) in [
-            (date, OrgTheme.inactiveDateColor, OrgTheme.inactiveDateHighlightColor, OrgTheme.bodyFont),
-            (time, OrgTheme.inactiveTimeColor, OrgTheme.inactiveTimeHighlightColor, OrgTheme.taskKeywordFont)
-        ] where range.location != NSNotFound {
-            styles.append(Style(range: range, attributes: [
-                .font: font, .foregroundColor: foreground, .orgTaskHighlight: background
+        )
+        var styles: [Style] = []
+        var previousEnd = 0
+        for match in matches {
+            // Matches include leading whitespace; stop at any intervening prose.
+            guard match.range.location == previousEnd else { break }
+
+            let isActive = nsLine.substring(with: match.range(at: 1)) != "CLOSED:"
+            let brackets = nsLine.substring(with: match.range(at: 3))
+                + nsLine.substring(with: match.range(at: 6))
+            guard brackets == (isActive ? "<>" : "[]") else { break }
+
+            styles.append(Style(range: match.range(at: 1), attributes: [
+                .foregroundColor: OrgTheme.planningKeywordColor
             ]))
-            for location in [range.location - 1, NSMaxRange(range) - 1] {
-                styles.append(Style(range: NSRange(location: location, length: 1), attributes: [
-                    .kern: OrgTheme.taskHighlightHorizontalPadding
+
+            let timestamp = match.range(at: 2)
+            let time = match.range(at: 5)
+            var date = match.range(at: 4)
+            if time.location != NSNotFound {
+                // Org Modern includes the separator in the date face so the two
+                // backgrounds meet while the plain-text timestamp keeps its space.
+                date.length = time.location - date.location
+            }
+            let dateColors = isActive
+                ? (OrgTheme.activeDateColor, OrgTheme.activeDateHighlightColor)
+                : (OrgTheme.inactiveDateColor, OrgTheme.inactiveDateHighlightColor)
+            let timeColors = isActive
+                ? (OrgTheme.activeTimeColor, OrgTheme.activeTimeHighlightColor)
+                : (OrgTheme.inactiveTimeColor, OrgTheme.inactiveTimeHighlightColor)
+            for (range, foreground, background, font) in [
+                (date, dateColors.0, dateColors.1, OrgTheme.bodyFont),
+                (time, timeColors.0, timeColors.1, OrgTheme.taskKeywordFont)
+            ] where range.location != NSNotFound {
+                styles.append(Style(range: range, attributes: [
+                    .font: font, .foregroundColor: foreground, .orgTaskHighlight: background
+                ]))
+                for location in [range.location - 1, NSMaxRange(range) - 1] {
+                    styles.append(Style(range: NSRange(location: location, length: 1), attributes: [
+                        .kern: OrgTheme.taskHighlightHorizontalPadding
+                    ]))
+                }
+            }
+            if time.location != NSNotFound {
+                styles.append(Style(range: NSRange(location: time.location - 1, length: 1), attributes: [
+                    .kern: 2 * OrgTheme.taskHighlightHorizontalPadding
                 ]))
             }
-        }
-        if time.location != NSNotFound {
-            styles.append(Style(range: NSRange(location: time.location - 1, length: 1), attributes: [
-                .kern: 2 * OrgTheme.taskHighlightHorizontalPadding
-            ]))
-        }
-        if features.hideEmphasisMarkers && !selection(
-            selectedRange, touches: timestamp, paragraphLocation: paragraphLocation
-        ) {
-            for location in [timestamp.location, NSMaxRange(timestamp) - 1] {
-                styles.append(Style(range: NSRange(location: location, length: 1), attributes: [
-                    .font: OrgTheme.hiddenMarkerFont, .foregroundColor: UIColor.clear
-                ]))
+            if features.hideEmphasisMarkers && !selection(
+                selectedRange, touches: timestamp, paragraphLocation: paragraphLocation
+            ) {
+                for location in [timestamp.location, NSMaxRange(timestamp) - 1] {
+                    styles.append(Style(range: NSRange(location: location, length: 1), attributes: [
+                        .font: OrgTheme.hiddenMarkerFont, .foregroundColor: UIColor.clear
+                    ]))
+                }
             }
+            previousEnd = NSMaxRange(match.range)
         }
         return styles
     }
 
-    private static let closedTimestampExpression = try! NSRegularExpression(
-        pattern: #"^[ \t]*(?:(?:SCHEDULED:|DEADLINE:)[ \t]*<[^>\r\n]+>[ \t]+)*(CLOSED:)[ \t]*(\[(\d{4}-\d{2}-\d{2}(?:[ \t]+[^\d\s\]]+)?)(?:[ \t]+(\d{1,2}:\d{2}(?:-\d{1,2}:\d{2})?))?\])"#
+    private static let planningTimestampExpression = try! NSRegularExpression(
+        pattern: #"(?:^|[ \t]+)(SCHEDULED:|DEADLINE:|CLOSED:)[ \t]*(([<\[])(\d{4}-\d{2}-\d{2}(?:[ \t]+[^\d\s\]>]+)?(?:[ \t]+[.+-]+[0-9ymwdh/]+)*)(?:[ \t]+(\d{1,2}:\d{2}(?:-\d{1,2}:\d{2})?(?:[ \t]+[.+-]+[0-9ymwdh/]+)*))?([>\]]))"#
     )
 
     private static func headingStyles(
