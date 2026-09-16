@@ -386,7 +386,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.verticalScrollIndicatorInsets.bottom = toolbarInset
         // UITextView reveals the caret as the keyboard changes its available
         // space. A separate reveal here races that scroll with the old viewport.
-        updateMarkerVisibility(for: textView.selectedRange)
+        updateMarkerVisibility()
         updateFoldButtonState()
         updateAutocapitalization()
     }
@@ -396,7 +396,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         keyboardToolbar.isHidden = true
         textView.contentInset.bottom = 0
         textView.verticalScrollIndicatorInsets.bottom = 0
-        updateMarkerVisibility(for: nil)
+        updateMarkerVisibility()
     }
 
     /// Every caret move lands here, including hardware-keyboard navigation and the
@@ -415,9 +415,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             textView.selectedRange = adjustedSelection
             return
         }
-        updateMarkerVisibility(
-            for: textView.isFirstResponder ? textView.selectedRange : nil
-        )
+        updateMarkerVisibility()
         updateFoldButtonState()
         updateAutocapitalization()
     }
@@ -666,15 +664,21 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.reloadInputViews()
     }
 
-    private func updateMarkerVisibility(for selection: NSRange?) {
-        let previousSelection = highlightingSelection
-        highlightingSelection = selection
-        guard features.hideEmphasisMarkers, previousSelection != selection else { return }
+    private func updateMarkerVisibility() {
+        // Let UIKit finish placing the cursor before invalidating the tapped
+        // paragraph's layout. Read the settled selection, not the callback's.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let selection = textView.isFirstResponder ? textView.selectedRange : nil
+            let previousSelection = highlightingSelection
+            highlightingSelection = selection
+            guard features.hideEmphasisMarkers, previousSelection != selection else { return }
 
-        invalidateHighlighting(
-            inParagraphsContaining: [previousSelection, selection].compactMap { $0 }
-        )
-        textView.setNeedsLayout()
+            invalidateHighlighting(
+                inParagraphsContaining: [previousSelection, selection].compactMap { $0 }
+            )
+            textView.setNeedsLayout()
+        }
     }
 
     func textView(
