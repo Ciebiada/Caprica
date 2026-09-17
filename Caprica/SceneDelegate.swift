@@ -17,6 +17,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
         let window = UIWindow(windowScene: windowScene)
         window.rootViewController = navigationController
+        window.overrideUserInterfaceStyle = AppConfiguration.shared.interfaceStyle
         window.makeKeyAndVisible()
         self.window = window
     }

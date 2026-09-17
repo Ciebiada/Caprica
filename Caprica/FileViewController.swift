@@ -234,6 +234,10 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(configurationDidChange),
+            name: AppConfiguration.didChange, object: nil
+        )
         title = file.name
         navigationItem.largeTitleDisplayMode = .never
         textView.delegate = self
@@ -268,6 +272,20 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         // rather than what is in the document, and typing needs no styling pass.
         contentStorage?.delegate = self
         loadFile()
+    }
+
+    @objc private func configurationDidChange() {
+        let selection = textView.selectedRange
+        view.backgroundColor = OrgTheme.backgroundColor
+        textView.backgroundColor = OrgTheme.backgroundColor
+        textView.textStorage.addAttribute(
+            .foregroundColor, value: OrgTheme.textColor,
+            range: NSRange(location: 0, length: textView.textStorage.length)
+        )
+        textView.selectedRange = selection
+        textView.typingAttributes = OrgTheme.bodyAttributes
+        invalidateHighlighting()
+        textView.setNeedsLayout()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -956,6 +974,16 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             return FoldedTextLayoutFragment(textElement: textElement, range: nil)
         }
         let fragment = TaskTextLayoutFragment(textElement: textElement, range: nil)
+        if let paragraph = textElement as? NSTextParagraph,
+           paragraph.attributedString.length > 0,
+           let color = paragraph.attributedString.attribute(
+               .orgSourceBlockBackground,
+               at: 0,
+               effectiveRange: nil
+           ) as? UIColor {
+            fragment.sourceBlockBackground = color
+            fragment.sourceBlockWidth = textView.textContainer.size.width
+        }
         if foldState.hasFoldMarkers, let heading = foldState.heading(
             at: offset,
             in: textView.textStorage.mutableString,

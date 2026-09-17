@@ -683,8 +683,29 @@ final class OrgHighlightingTests: XCTestCase {
         let font = try XCTUnwrap(body.attributes[.font] as? UIFont)
         let paragraph = try XCTUnwrap(body.attributes[.paragraphStyle] as? NSParagraphStyle)
         XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace))
-        XCTAssertGreaterThan(paragraph.firstLineHeadIndent, 0)
-        XCTAssertEqual(paragraph.headIndent, paragraph.firstLineHeadIndent)
+        XCTAssertEqual(paragraph.firstLineHeadIndent, 0)
+        XCTAssertEqual(paragraph.headIndent, 0)
+        XCTAssertEqual(
+            body.attributes[.orgSourceBlockBackground] as? UIColor,
+            OrgTheme.sourceBlockBackgroundColor
+        )
+        XCTAssertNil(body.attributes[.backgroundColor])
+        XCTAssertEqual(
+            body.attributes[.foregroundColor] as? UIColor,
+            OrgTheme.sourceBlockTextColor
+        )
+        for line in [lines[0], lines[2]] {
+            let delimiter = try XCTUnwrap(OrgHighlighter.styles(
+                forParagraph: line,
+                in: text,
+                blockStateCache: cache
+            ).first)
+            XCTAssertEqual(
+                delimiter.attributes[.orgSourceBlockBackground] as? UIColor,
+                OrgTheme.sourceBlockBackgroundColor
+            )
+            XCTAssertNil(delimiter.attributes[.backgroundColor])
+        }
     }
 
     func testQuoteBlockHidesDelimiterPrefixesButLeavesBodyUnindented() throws {

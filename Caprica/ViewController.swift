@@ -56,7 +56,19 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         configureNavigation()
         configureCollectionView()
         bindFileStore()
-        fileStore.start()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(refreshFiles),
+            name: UIApplication.didBecomeActiveNotification, object: nil
+        )
+    }
+
+    @objc private func refreshFiles() {
+        fileStore.retry()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshFiles()
     }
 
     override func updateContentUnavailableConfiguration(
@@ -144,6 +156,18 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     private func bindFileStore() {
+        fileStore.onConfigurationError = { [weak self] error in
+            guard let self else { return }
+            let alert = UIAlertController(
+                title: "Couldn’t Load init.org", message: error.localizedDescription,
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            let controller = navigationController?.topViewController ?? self
+            guard controller.presentedViewController == nil else { return }
+            controller.present(alert, animated: true)
+        }
+
         fileStore.onStateChange = { [weak self] state in
             guard let self else { return }
             storeState = state

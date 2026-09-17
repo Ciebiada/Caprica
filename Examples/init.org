@@ -1,0 +1,38 @@
+#+TITLE: Caprica configuration
+
+Put this file at the root of the notes folder selected in Caprica.
+JavaScript blocks run in document order and share variables and functions.
+Only js and javascript source blocks are evaluated; prose and example blocks
+are ignored. Header arguments are not interpreted.
+
+* Theme
+
+Caprica supports one active theme: oledpuccin (the default) or gruvbox.
+
+#+BEGIN_SRC js
+config.loadTheme("oledpuccin");
+#+END_SRC
+
+* Appearance
+
+config.setAppearance accepts light, dark, or system. The default is system.
+In Caprica this option sets the appearance of the whole app, including menus
+and the file list. Theme colors follow the selected appearance.
+
+#+BEGIN_SRC javascript
+config.setAppearance("system");
+#+END_SRC
+
+* Reloading
+
+Configuration loads when the folder opens and reloads when init.org changes
+on disk, including changes synced from iCloud. Finish editing and return to
+the file list to save changes made in Caprica.
+
+Every evaluation starts with defaults. Removing a setting restores its default;
+removing init.org restores all defaults. Invalid JavaScript, unsupported options,
+and unsupported values report an error and leave the last valid settings active.
+
+This is a small configuration API, not an Emacs Lisp runtime. JavaScript has no
+access to native app objects, files, or networking. Keep configuration scripts
+short and synchronous; JavaScript execution currently has no time limit.

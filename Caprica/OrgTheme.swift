@@ -8,9 +8,12 @@ import UIKit
 /// Shared Org typography and colors.
 @MainActor
 enum OrgTheme {
-    /// Kept in one place so `init.org` can select it once theme configuration is
-    /// exposed to the app. Until then, use the OLED Catppuccin theme.
-    private static let current: Palette = .oledpuccin
+    private static var current: Palette {
+        switch AppConfiguration.shared.current.theme {
+        case .oledpuccin: .oledpuccin
+        case .gruvbox: .gruvbox
+        }
+    }
 
     static func headingFont(
         with traits: UIFontDescriptor.SymbolicTraits = [],
@@ -60,12 +63,6 @@ enum OrgTheme {
         return font
     }
 
-    /// The source body starts two fixed-width spaces in from its delimiters. This is
-    /// presentation-only; no spaces are inserted into the Org document.
-    static var sourceIndent: CGFloat {
-        ("  " as NSString).size(withAttributes: [.font: sourceFont]).width
-    }
-
     /// UIKit has no invisible-glyph attribute that also removes a glyph's advance.
     /// A nearly zero-sized font gives Org Modern's hidden marker treatment while the
     /// original characters remain in the text storage for editing, copying and save.
@@ -108,6 +105,8 @@ enum OrgTheme {
         return colors[(max(level, 1) - 1) % colors.count]
     }
     static var blockDelimiterColor: UIColor { current.blockDelimiterColor }
+    static var sourceBlockBackgroundColor: UIColor { current.sourceBlockBackgroundColor }
+    static var sourceBlockTextColor: UIColor { current.sourceBlockTextColor }
     static var doneHeadingColor: UIColor { current.doneHeadingColor }
     static var todoColor: UIColor { current.todoColor }
     static var doneColor: UIColor { current.doneColor }
@@ -135,6 +134,8 @@ enum OrgTheme {
         let textColor: UIColor
         let headingColors: [UIColor]
         let blockDelimiterColor: UIColor
+        let sourceBlockBackgroundColor: UIColor
+        let sourceBlockTextColor: UIColor
         let doneHeadingColor: UIColor
         let todoColor: UIColor
         let doneColor: UIColor
@@ -152,6 +153,8 @@ enum OrgTheme {
                 dynamicColor(light: 0x79740E, dark: 0xB8BB26)
             ],
             blockDelimiterColor: .secondaryLabel,
+            sourceBlockBackgroundColor: dynamicColor(light: 0xEBDBB2, dark: 0x3C3836),
+            sourceBlockTextColor: UIColor.label.withAlphaComponent(0.8),
             doneHeadingColor: dynamicColor(light: 0x665C54, dark: 0x7C6F64),
             todoColor: dynamicColor(light: 0xFBF1C7, dark: 0x282828),
             doneColor: dynamicColor(light: 0x000000, dark: 0xFFFFFF),
@@ -178,6 +181,8 @@ enum OrgTheme {
                 dynamicColor(light: 0xE64553, dark: 0xEBA0AC)  // maroon
             ],
             blockDelimiterColor: dynamicColor(light: 0x9CA0B0, dark: 0x6C7086),
+            sourceBlockBackgroundColor: dynamicColor(light: 0xE6E9EF, dark: 0x181825),
+            sourceBlockTextColor: dynamicColor(light: 0x40A02B, dark: 0xA6E3A1),
             doneHeadingColor: dynamicColor(light: 0x9CA0B0, dark: 0x6C7086),
             todoColor: dynamicColor(light: 0xEFF1F5, dark: 0x000000),
             doneColor: dynamicColor(light: 0x4C4F69, dark: 0xCDD6F4),

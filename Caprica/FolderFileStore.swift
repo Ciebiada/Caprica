@@ -98,6 +98,8 @@ final class FolderFileStore {
     }
 
     var onStateChange: ((State) -> Void)?
+    var onConfigurationError: ((Error) -> Void)?
+    private var configurationSource: String?
 
     private var state: State = .loading {
         didSet {
@@ -160,6 +162,7 @@ final class FolderFileStore {
         refreshInProgress = true
         let currentGeneration = generation
         let presenter = presenter
+        let previousSource = configurationSource
         if case .available = state {
             // Keep the current list visible while iCloud refreshes it.
         } else {
@@ -168,15 +171,27 @@ final class FolderFileStore {
 
         Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                Self.readFiles(in: folderURL, presenter: presenter)
+                let files = Self.readFiles(in: folderURL, presenter: presenter)
+                let configuration = Result {
+                    try Self.readConfiguration(in: folderURL, previousSource: previousSource)
+                }
+                return (files: files, configuration: configuration)
             }.value
 
             guard let self else { return }
             refreshInProgress = false
             if currentGeneration == generation {
-                switch result {
+                switch result.files {
                 case let .success(files):
                     state = .available(files)
+                    do {
+                        if let update = try result.configuration.get() {
+                            configurationSource = update.source
+                            AppConfiguration.shared.apply(try update.configuration.get())
+                        }
+                    } catch {
+                        onConfigurationError?(error)
+                    }
                 case .failure:
                     state = .folderUnavailable
                 }
@@ -312,6 +327,8 @@ final class FolderFileStore {
 
     private func releaseCurrentFolder() {
         generation += 1
+        configurationSource = nil
+        AppConfiguration.shared.apply(OrgConfiguration())
         refreshRequested = false
         if let presenter {
             NSFileCoordinator.removeFilePresenter(presenter)
@@ -319,6 +336,35 @@ final class FolderFileStore {
         }
         folderURL?.stopAccessingSecurityScopedResource()
         folderURL = nil
+    }
+
+    nonisolated private struct ConfigurationUpdate: Sendable {
+        let source: String
+        let configuration: Result<OrgConfiguration, Error>
+    }
+
+    nonisolated private static func readConfiguration(
+        in folder: URL, previousSource: String?
+    ) throws -> ConfigurationUpdate? {
+        let url = folder.appendingPathComponent("init.org")
+        var coordinationError: NSError?
+        var contents: Result<String, Error> = .success("")
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { url in
+            contents = Result { try String(contentsOf: url, encoding: .utf8) }
+        }
+        if let coordinationError { contents = .failure(coordinationError) }
+        let source: String
+        do {
+            source = try contents.get()
+        } catch CocoaError.fileReadNoSuchFile {
+            source = ""
+        }
+        guard source != previousSource else { return nil }
+        // Release file coordination before executing user code.
+        return ConfigurationUpdate(
+            source: source,
+            configuration: Result { try OrgConfiguration.evaluate(source) }
+        )
     }
 
     nonisolated private static func readFiles(

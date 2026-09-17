@@ -10,7 +10,7 @@ import Foundation
 enum OrgBlockParser {
     enum Paragraph {
         case ordinary
-        case delimiter(prefixRange: NSRange)
+        case delimiter(prefixRange: NSRange, isSource: Bool)
         case sourceBody
         case quoteBody
     }
@@ -121,13 +121,19 @@ enum OrgBlockParser {
             if let lineDelimiter,
                lineDelimiter.action == .end,
                lineDelimiter.kind == state {
-                return .delimiter(prefixRange: lineDelimiter.prefixRange)
+                return .delimiter(
+                    prefixRange: lineDelimiter.prefixRange,
+                    isSource: lineDelimiter.kind == .source
+                )
             }
             return state == .source ? .sourceBody : .quoteBody
         }
 
         if let lineDelimiter, lineDelimiter.action == .begin {
-            return .delimiter(prefixRange: lineDelimiter.prefixRange)
+            return .delimiter(
+                prefixRange: lineDelimiter.prefixRange,
+                isSource: lineDelimiter.kind == .source
+            )
         }
         return .ordinary
     }

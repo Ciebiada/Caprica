@@ -7,6 +7,7 @@ import UIKit
 
 extension NSAttributedString.Key {
     static let orgTaskHighlight = NSAttributedString.Key("orgTaskHighlight")
+    static let orgSourceBlockBackground = NSAttributedString.Key("orgSourceBlockBackground")
 }
 
 /// Hidden paragraphs still participate in layout and retain their document ranges.
@@ -20,6 +21,33 @@ final class FoldedTextLayoutFragment: NSTextLayoutFragment {
 /// presentation characters to the document or synchronizing a separate overlay.
 final class TaskTextLayoutFragment: NSTextLayoutFragment {
     var foldMarker: NSAttributedString?
+    var sourceBlockBackground: UIColor?
+    var sourceBlockWidth: CGFloat = 0
+
+    private var sourceBlockRect: CGRect? {
+        guard sourceBlockBackground != nil, sourceBlockWidth > 0 else { return nil }
+        // A paragraph ending in a newline can temporarily own TextKit's extra line
+        // fragment while the caret sits at the start of the following empty line.
+        // Derive both edges only from fragments containing document characters, so
+        // caret state cannot change the block's height. Half of the normal line
+        // spacing belongs to each edge; adjacent source paragraphs then meet with no
+        // seam while the outer top and bottom padding remain equal.
+        guard let first = textLineFragments.first(where: { $0.characterRange.length > 0 }),
+              let last = textLineFragments.last(where: { $0.characterRange.length > 0 }) else { return nil }
+        let halfSpacing = OrgTheme.bodyParagraphStyle.lineSpacing / 2
+        // Adjacent layout fragments can land on fractional device pixels. A
+        // one-pixel overlap prevents their separately drawn fills from exposing an
+        // antialiased seam; applying it to both edges keeps the outer padding even.
+        let pixelOverlap = 1 / max(UITraitCollection.current.displayScale, 1)
+        let top = first.typographicBounds.minY - halfSpacing - pixelOverlap
+        let bottom = last.typographicBounds.maxY + halfSpacing + pixelOverlap
+        return CGRect(
+            x: 0,
+            y: top,
+            width: sourceBlockWidth,
+            height: bottom - top
+        )
+    }
 
     var foldMarkerRect: CGRect? {
         guard let foldMarker,
@@ -37,11 +65,19 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
     }
 
     override var renderingSurfaceBounds: CGRect {
-        guard let rect = foldMarkerRect else { return super.renderingSurfaceBounds }
-        return super.renderingSurfaceBounds.union(rect)
+        var bounds = super.renderingSurfaceBounds
+        if let rect = sourceBlockRect { bounds = bounds.union(rect) }
+        if let rect = foldMarkerRect { bounds = bounds.union(rect) }
+        return bounds
     }
 
     override func draw(at point: CGPoint, in context: CGContext) {
+        if let color = sourceBlockBackground, let rect = sourceBlockRect {
+            context.saveGState()
+            context.setFillColor(color.cgColor)
+            context.fill(rect.offsetBy(dx: point.x, dy: point.y))
+            context.restoreGState()
+        }
         for line in textLineFragments {
             let attributedString = line.attributedString
             attributedString.enumerateAttribute(
@@ -178,8 +214,12 @@ enum OrgHighlighter {
                 features: features,
                 selectedRange: selectedRange
             )
-        case let .delimiter(prefixRange):
-            return delimiterStyles(inLine: line, prefixRange: prefixRange)
+        case let .delimiter(prefixRange, isSource):
+            return delimiterStyles(
+                inLine: line,
+                prefixRange: prefixRange,
+                backgroundColor: isSource ? OrgTheme.sourceBlockBackgroundColor : nil
+            )
         case .sourceBody:
             return sourceStyles(inLine: line)
         case .quoteBody:
@@ -545,7 +585,8 @@ enum OrgHighlighter {
     private static func delimiterStyles(
         inLine line: String,
         prefixRange: NSRange,
-        hidePrefix: Bool = true
+        hidePrefix: Bool = true,
+        backgroundColor: UIColor? = nil
     ) -> [Style] {
         let nsLine = line as NSString
         var contentLength = nsLine.length
@@ -553,10 +594,19 @@ enum OrgHighlighter {
             contentLength -= 1
         }
 
+        var delimiterAttributes: [NSAttributedString.Key: Any] = [
+            .foregroundColor: OrgTheme.blockDelimiterColor
+        ]
+        if let backgroundColor {
+            delimiterAttributes[.orgSourceBlockBackground] = backgroundColor
+        }
         var styles = [
             Style(
-                range: NSRange(location: 0, length: contentLength),
-                attributes: [.foregroundColor: OrgTheme.blockDelimiterColor]
+                range: NSRange(
+                    location: 0,
+                    length: backgroundColor == nil ? contentLength : nsLine.length
+                ),
+                attributes: delimiterAttributes
             )
         ]
         if hidePrefix {
@@ -572,15 +622,13 @@ enum OrgHighlighter {
     }
 
     private static func sourceStyles(inLine line: String) -> [Style] {
-        let paragraphStyle = OrgTheme.bodyParagraphStyle.mutableCopy()
-            as! NSMutableParagraphStyle
-        paragraphStyle.firstLineHeadIndent = OrgTheme.sourceIndent
-        paragraphStyle.headIndent = OrgTheme.sourceIndent
         return [Style(
             range: NSRange(location: 0, length: (line as NSString).length),
             attributes: [
                 .font: OrgTheme.sourceFont,
-                .paragraphStyle: paragraphStyle
+                .foregroundColor: OrgTheme.sourceBlockTextColor,
+                .orgSourceBlockBackground: OrgTheme.sourceBlockBackgroundColor,
+                .paragraphStyle: OrgTheme.bodyParagraphStyle
             ]
         )]
     }
