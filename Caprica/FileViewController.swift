@@ -92,9 +92,9 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private var updatingExpandedSectionScroll = false
     private var highlightingSelection: NSRange?
 
-    private lazy var checkboxTapGestureRecognizer = UITapGestureRecognizer(
+    private lazy var markerTapGestureRecognizer = UITapGestureRecognizer(
         target: self,
-        action: #selector(didTapCheckbox(_:))
+        action: #selector(didTapMarker(_:))
     )
 
     private static let keyboardToolbarHeight: CGFloat = 44
@@ -247,15 +247,14 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             textView.undoManager?.endUndoGrouping()
         }
         reorderInteraction = reorder
-        checkboxTapGestureRecognizer.delegate = self
+        markerTapGestureRecognizer.delegate = self
         let textTapGestureRecognizers = (textView.gestureRecognizers ?? []).compactMap {
             $0 as? UITapGestureRecognizer
         }
-        textView.addGestureRecognizer(checkboxTapGestureRecognizer)
-        // Checkbox taps remain direct actions. Every other tap, including one on a
-        // heading or fold marker, follows UITextView's normal caret behaviour.
+        textView.addGestureRecognizer(markerTapGestureRecognizer)
+        // Rendered markers are direct actions; heading text keeps normal caret behaviour.
         for textTapGestureRecognizer in textTapGestureRecognizers {
-            textTapGestureRecognizer.require(toFail: checkboxTapGestureRecognizer)
+            textTapGestureRecognizer.require(toFail: markerTapGestureRecognizer)
         }
         registerForTraitChanges([
             UITraitPreferredContentSizeCategory.self,
@@ -426,22 +425,25 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     ) -> Bool {
         releaseExpandedSectionAnchor()
         let point = touch.location(in: textView)
-        if gestureRecognizer === checkboxTapGestureRecognizer {
-            return checkboxMarkerRange(at: point) != nil
+        if gestureRecognizer === markerTapGestureRecognizer {
+            return foldMarkerHeading(at: point) != nil || checkboxMarkerRange(at: point) != nil
         }
         return true
     }
 
-    @objc private func didTapCheckbox(_ gestureRecognizer: UITapGestureRecognizer) {
-        guard let markerRange = checkboxMarkerRange(at: gestureRecognizer.location(in: textView)) else {
-            return
+    @objc private func didTapMarker(_ gestureRecognizer: UITapGestureRecognizer) {
+        let point = gestureRecognizer.location(in: textView)
+        if let heading = foldMarkerHeading(at: point) {
+            pendingShortcut = nil
+            toggleFold(heading)
+        } else if let markerRange = checkboxMarkerRange(at: point) {
+            pendingShortcut = nil
+            apply(OrgEditing.checkboxToggleEdit(
+                in: textView.textStorage.mutableString,
+                markerRange: markerRange,
+                selectedRange: textView.selectedRange
+            ))
         }
-        pendingShortcut = nil
-        apply(OrgEditing.checkboxToggleEdit(
-            in: textView.textStorage.mutableString,
-            markerRange: markerRange,
-            selectedRange: textView.selectedRange
-        ))
     }
 
     @discardableResult
@@ -589,6 +591,40 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             CGPoint(x: textView.contentOffset.x, y: targetY),
             animated: false
         )
+    }
+
+    private func foldMarkerHeading(at point: CGPoint) -> OrgFolding.Heading? {
+        guard foldState.hasFoldMarkers,
+              let layoutManager = textView.textLayoutManager,
+              let contentManager = layoutManager.textContentManager,
+              let viewportRange = layoutManager.textViewportLayoutController.viewportRange else {
+            return nil
+        }
+        let containerPoint = CGPoint(
+            x: point.x - textView.textContainerInset.left,
+            y: point.y - textView.textContainerInset.top
+        )
+        var heading: OrgFolding.Heading?
+        layoutManager.enumerateTextLayoutFragments(from: viewportRange.location, options: []) { fragment in
+            guard fragment.layoutFragmentFrame.minY <= containerPoint.y else { return false }
+            guard let fragment = fragment as? TaskTextLayoutFragment,
+                  let rect = fragment.foldMarkerRect,
+                  rect.offsetBy(dx: fragment.layoutFragmentFrame.minX,
+                                dy: fragment.layoutFragmentFrame.minY).contains(containerPoint) else {
+                return true
+            }
+            let offset = contentManager.offset(
+                from: contentManager.documentRange.location,
+                to: fragment.rangeInElement.location
+            )
+            heading = self.foldState.heading(
+                at: offset,
+                in: self.textView.textStorage.mutableString,
+                blockStateCache: self.blockStateCache
+            )
+            return false
+        }
+        return heading
     }
 
     /// Maps a visible marker's rendered rectangle back to its plain-text range. The
