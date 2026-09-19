@@ -6,57 +6,7 @@
 import UIKit
 
 @MainActor
-final class OrgTextView: UITextView {
-    var willLayout: (() -> Void)?
-    var didLayout: (() -> Void)?
-    var preservesExpandedSection = false
-    var revealSourceCaret: (() -> Void)?
-    private(set) var isMovingFloatingCursor = false
-
-    override func beginFloatingCursor(at point: CGPoint) {
-        isMovingFloatingCursor = true
-        super.beginFloatingCursor(at: point)
-    }
-
-    override func endFloatingCursor() {
-        super.endFloatingCursor()
-        isMovingFloatingCursor = false
-    }
-
-    var isMovingSelection: Bool {
-        isMovingFloatingCursor || (gestureRecognizers ?? []).contains {
-            $0.state == .began || $0.state == .changed
-        }
-    }
-
-    override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
-        guard !preservesExpandedSection else { return }
-        revealSourceCaret?()
-        var verticalRect = rect
-        verticalRect.origin.x = 0
-        verticalRect.size.width = bounds.width
-        super.scrollRectToVisible(verticalRect, animated: animated)
-    }
-
-    override var contentOffset: CGPoint {
-        get { super.contentOffset }
-        set { super.contentOffset = CGPoint(x: 0, y: newValue.y) }
-    }
-
-    override var contentSize: CGSize {
-        get { super.contentSize }
-        set { super.contentSize = CGSize(width: bounds.width, height: newValue.height) }
-    }
-
-    override func layoutSubviews() {
-        willLayout?()
-        super.layoutSubviews()
-        didLayout?()
-    }
-}
-
-@MainActor
-final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumentDelegate,
+final class FileViewController: UIViewController, UITextViewDelegate,
                                 @preconcurrency NSTextContentStorageDelegate,
                                 UIGestureRecognizerDelegate, NSTextStorageDelegate,
                                 NSTextLayoutManagerDelegate {
@@ -101,14 +51,23 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     private let file: FolderFileStore.FileItem
-    private(set) var document: OrgDocument?
+    private lazy var documentSession: OrgDocumentSession = {
+        let session = OrgDocumentSession(url: file.url)
+        session.didOpen = { [weak self] success, document in
+            self?.applyLoadResult(success, from: document)
+        }
+        session.didReload = { [weak self] text in
+            self?.documentDidReload(text)
+        }
+        return session
+    }()
+    var document: OrgDocument? { documentSession.document }
     private var state: State = .loading
     private var pendingShortcut: PendingShortcut?
     private struct PendingTextChange {
         let range: NSRange
         let replacement: String
         let impact: OrgBlockParser.EditImpact
-        let structureChanged: Bool
     }
 
     private var pendingTextChange: PendingTextChange?
@@ -304,6 +263,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        features = AppConfiguration.shared.current.features
         NotificationCenter.default.addObserver(
             self, selector: #selector(configurationDidChange),
             name: AppConfiguration.didChange, object: nil
@@ -348,6 +308,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     @objc private func configurationDidChange() {
+        features = AppConfiguration.shared.current.features
         refreshTheme()
     }
 
@@ -418,33 +379,11 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         textView.text = nil
         setNeedsUpdateContentUnavailableConfiguration()
 
-        let document = OrgDocument(fileURL: file.url)
-        document.delegate = self
-        document.undoManager = textView.undoManager
-        self.document = document
-        document.open { [weak self, document] success in
-            MainActor.assumeIsolated {
-                guard let self, self.document === document else {
-                    // `close` is not cancellation for an open already in flight.
-                    // If this controller went away or started another load, close
-                    // the document after the open has actually finished instead.
-                    if success {
-                        document.close(completionHandler: nil)
-                    }
-                    return
-                }
-                self.applyLoadResult(success, from: document)
-            }
-        }
+        documentSession.open(undoManager: textView.undoManager)
     }
 
     private func releaseDocument() {
-        // An opening document is still in its closed state, so closing it here would
-        // not cancel the read. Its completion above performs the eventual close.
-        if state == .loaded {
-            document?.close(completionHandler: nil)
-        }
-        document = nil
+        documentSession.close()
     }
 
     private func applyLoadResult(_ success: Bool, from document: OrgDocument) {
@@ -693,7 +632,10 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
     private func updateFoldButtonState() {
         guard isViewLoaded else { return }
-        todoButton.isHidden = todoEditAtSelection() == nil
+        todoButton.isHidden = OrgEditing.taskHeading(
+            in: textView.textStorage.mutableString,
+            selectedRange: textView.selectedRange, blockStateCache: blockStateCache
+        ) == nil
         guard let heading = headingAtSelection() else {
             foldButton.isHidden = true
             return
@@ -1040,8 +982,8 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         )
     }
 
-    func orgDocument(_ document: OrgDocument, didReload text: String) {
-        guard self.document === document, state == .loaded else { return }
+    private func documentDidReload(_ text: String) {
+        guard state == .loaded else { return }
 
         let selectedRange = textView.selectedRange
         // Selection callbacks can run synchronously while the storage is replaced.
@@ -1299,18 +1241,12 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             replacing: range,
             with: replacement
         )
-        let structureChanged = impact.delimitersChanged || OrgFolding.editChangesStructure(
-            in: string,
-            replacing: range,
-            with: replacement
-        )
         // UIKit may query layout and selection again before applying this edit.
         // Keep all cached offsets tied to the current storage until it changes.
         pendingTextChange = PendingTextChange(
             range: range,
             replacement: replacement,
-            impact: impact,
-            structureChanged: structureChanged
+            impact: impact
         )
     }
 
@@ -1343,7 +1279,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         foldState.prepareForEdit(
             replacing: pending.range,
             with: pending.replacement,
-            structureChanged: pending.structureChanged
+            structureChanged: pending.impact.structureChanged
         )
         if pending.impact.todoKeywordsChanged || pending.impact.delimitersChanged {
             // A directive anywhere in the file can change earlier headlines too.

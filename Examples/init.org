@@ -32,6 +32,17 @@ the system body size. The configured size continues to scale with Dynamic Type.
 config.setFontSize(17);
 #+END_SRC
 
+* Features
+
+Features are enabled by default. Use config.setFeature with one of:
+prefixShortcuts, checkboxShortcut, autocapitalization, hideEmphasisMarkers,
+logDone, or dragToReorder.
+
+#+BEGIN_SRC js
+config.setFeature("dragToReorder", false);
+config.setFeature("logDone", true);
+#+END_SRC
+
 * Reloading
 
 Configuration loads when the folder opens and reloads when init.org changes

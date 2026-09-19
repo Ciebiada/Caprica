@@ -276,8 +276,8 @@ enum OrgHighlighter {
             )
         }
 
-        let headingMatch = headingMatch(inLine: line)
-        let headingMarkerRange = headingMatch?.range(at: 1)
+        let headingMatch = OrgHeading(line)
+        let headingMarkerRange = headingMatch?.markerRange
         var styles = headingStyles(match: headingMatch, inLine: line, todoKeywords: todoKeywords)
         if let markerRange = OrgEditing.checkboxMarkerRange(inLine: line) {
             styles.append(Style(
@@ -373,14 +373,14 @@ enum OrgHighlighter {
     )
 
     private static func headingStyles(
-        match: NSTextCheckingResult?,
+        match: OrgHeading?,
         inLine line: String,
         todoKeywords: OrgTodoKeywords
     ) -> [Style] {
         let nsLine = line as NSString
         guard let match else { return [] }
-        let level = match.range(at: 1).length
-        var keywordRange = match.range(at: 2)
+        let level = match.markerRange.length
+        var keywordRange = match.keywordRange
         if keywordRange.location != NSNotFound,
            !todoKeywords.contains(nsLine.substring(with: keywordRange)) {
             keywordRange = NSRange(location: NSNotFound, length: 0)
@@ -424,13 +424,6 @@ enum OrgHighlighter {
             ))
         }
         return styles
-    }
-
-    private static func headingMatch(inLine line: String) -> NSTextCheckingResult? {
-        headingExpression.firstMatch(
-            in: line,
-            range: NSRange(location: 0, length: (line as NSString).length)
-        )
     }
 
     private static func emphasisStyles(
@@ -654,14 +647,6 @@ enum OrgHighlighter {
             ]
         )]
     }
-
-    /// A headline: leading stars, then whitespace or the end of the line, optionally
-    /// followed by a task keyword terminated by a space or tab. Wait for that
-    /// separator before applying the task chip while typing.
-    /// `.` stops before the paragraph's line break.
-    private static let headingExpression = try! NSRegularExpression(
-        pattern: #"(?m)^(\*+)(?=[\t ]|$)(?:[\t ]+([^\s]+)(?=[\t ]))?.*"#
-    )
 
     /// A colon distinguishes real Org keywords from ordinary text that happens to
     /// begin with `#+`. Keyword names use Org's portable ASCII spelling.

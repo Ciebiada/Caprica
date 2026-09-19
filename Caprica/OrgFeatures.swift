@@ -7,10 +7,8 @@ import Foundation
 
 /// The editing behaviours a document's `init.org` will be able to turn off.
 ///
-/// Nothing reads a config file yet, so every feature stands enabled; the flags exist
-/// so that wiring one up is a matter of building a different `OrgFeatures` rather
-/// than finding the behaviour it belongs to.
-nonisolated struct OrgFeatures: Equatable {
+/// Every feature is enabled by default and can be changed by init.org.
+nonisolated struct OrgFeatures: Equatable, Sendable {
     /// Return continuing or outdenting a prefix, Backspace taking a whole one, and a
     /// typed marker nesting or replacing the one already there.
     var prefixShortcuts = true

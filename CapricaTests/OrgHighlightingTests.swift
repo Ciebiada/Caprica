@@ -931,6 +931,16 @@ final class OrgHighlightingTests: XCTestCase {
             replacing: NSRange(location: 13, length: 0),
             with: "x"
         ).delimitersChanged)
+        XCTAssertFalse(OrgBlockParser.editImpact(
+            in: complete,
+            replacing: NSRange(location: 13, length: 0),
+            with: "x"
+        ).structureChanged)
+        XCTAssertTrue(OrgBlockParser.editImpact(
+            in: complete,
+            replacing: NSRange(location: 17, length: 0),
+            with: "\n"
+        ).structureChanged)
     }
 
     // MARK: - Layout behaviour

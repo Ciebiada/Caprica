@@ -18,6 +18,7 @@ enum OrgBlockParser {
     struct EditImpact {
         let paragraphStart: Int
         let delimitersChanged: Bool
+        let structureChanged: Bool
         var todoKeywordsChanged: Bool = false
     }
 
@@ -141,7 +142,7 @@ enum OrgBlockParser {
         with replacement: String
     ) -> EditImpact {
         guard range.location <= string.length, NSMaxRange(range) <= string.length else {
-            return EditImpact(paragraphStart: 0, delimitersChanged: true)
+            return EditImpact(paragraphStart: 0, delimitersChanged: true, structureChanged: true)
         }
 
         let probeStart = range.location > 0 ? range.location - 1 : 0
@@ -159,9 +160,16 @@ enum OrgBlockParser {
             with: replacement
         )
 
+        let oldHeading = OrgHeading(oldSlice as String)
+        let newHeading = OrgHeading(newSlice as String)
+        let editedText = string.substring(with: range)
+        let structureChanged = editedText.contains("\n") || editedText.contains("\r")
+            || replacement.contains("\n") || replacement.contains("\r")
+            || oldHeading?.markerRange != newHeading?.markerRange
         return EditImpact(
             paragraphStart: affectedRange.location,
             delimitersChanged: delimiterSequence(in: oldSlice) != delimiterSequence(in: newSlice),
+            structureChanged: structureChanged,
             todoKeywordsChanged: OrgTodoKeywords.directives(in: oldSlice)
                 != OrgTodoKeywords.directives(in: newSlice)
         )

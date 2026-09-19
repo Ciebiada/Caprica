@@ -7,6 +7,7 @@ nonisolated struct OrgConfiguration: Equatable, Sendable {
     var theme: Theme = .caprica
     var appearance: Appearance = .system
     var fontSize: Double? = nil
+    var features: OrgFeatures = .default
 
     struct ConfigurationError: LocalizedError {
         let message: String
@@ -62,6 +63,14 @@ nonisolated struct OrgConfiguration: Equatable, Sendable {
             let theme = "caprica";
             let appearance = "system";
             let fontSize = null;
+            const features = {
+                prefixShortcuts: true,
+                checkboxShortcut: true,
+                autocapitalization: true,
+                hideEmphasisMarkers: true,
+                logDone: true,
+                dragToReorder: true
+            };
             globalThis.config = Object.freeze({
                 loadTheme: function (name) {
                     if (name !== "oledpuccin" && name !== "gruvbox" && name !== "caprica")
@@ -77,9 +86,19 @@ nonisolated struct OrgConfiguration: Equatable, Sendable {
                     if (typeof points !== "number" || !Number.isFinite(points) || points <= 0)
                         throw new Error("Font size must be a positive number");
                     fontSize = points;
+                },
+                setFeature: function (name, enabled) {
+                    if (typeof name !== "string"
+                        || !Object.prototype.hasOwnProperty.call(features, name)
+                        || typeof enabled !== "boolean")
+                        throw new Error("Unknown feature or invalid value: " + name);
+                    features[name] = enabled;
                 }
             });
-            return () => [theme, appearance, fontSize];
+            return () => [theme, appearance, fontSize,
+                features.prefixShortcuts, features.checkboxShortcut,
+                features.autocapitalization, features.hideEmphasisMarkers,
+                features.logDone, features.dragToReorder];
         })()
         """#)
         context.evaluateScript(script, withSourceURL: URL(string: "caprica:///init.org"))
@@ -88,7 +107,7 @@ nonisolated struct OrgConfiguration: Equatable, Sendable {
             throw ConfigurationError(message: "init.org, line \(line): \(exception.toString() ?? "JavaScript error")")
         }
         guard let values = readSettings?.call(withArguments: [])?.toArray(),
-              values.count == 3,
+              values.count == 9,
               let themeName = values[0] as? String,
               let appearanceName = values[1] as? String,
               let theme = Theme(rawValue: themeName),
@@ -96,6 +115,20 @@ nonisolated struct OrgConfiguration: Equatable, Sendable {
             throw ConfigurationError(message: "Couldn’t read the configuration.")
         }
         let fontSize = (values[2] as? NSNumber)?.doubleValue
-        return Self(theme: theme, appearance: appearance, fontSize: fontSize)
+        func bool(at index: Int) throws -> Bool {
+            guard let value = values[index] as? NSNumber else {
+                throw ConfigurationError(message: "Couldn’t read the configuration.")
+            }
+            return value.boolValue
+        }
+        let features = OrgFeatures(
+            prefixShortcuts: try bool(at: 3),
+            checkboxShortcut: try bool(at: 4),
+            autocapitalization: try bool(at: 5),
+            hideEmphasisMarkers: try bool(at: 6),
+            logDone: try bool(at: 7),
+            dragToReorder: try bool(at: 8)
+        )
+        return Self(theme: theme, appearance: appearance, fontSize: fontSize, features: features)
     }
 }

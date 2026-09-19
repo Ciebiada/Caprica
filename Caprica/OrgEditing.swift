@@ -118,6 +118,20 @@ enum OrgEditing {
         return Edit(range: stateRange, replacement: replacement, selectedRange: selectedRange)
     }
 
+    static func taskHeading(
+        in string: NSString, selectedRange: NSRange, blockStateCache: OrgBlockParser.Cache
+    ) -> (range: NSRange, prefix: String)? {
+        guard selectedRange.location >= 0,
+              NSMaxRange(selectedRange) <= string.length,
+              let line = LineContext(in: string, selectedRange: selectedRange),
+              NSMaxRange(selectedRange) <= line.contentEnd,
+              let prefix = headingPrefix(in: line.text),
+              case .ordinary = OrgBlockParser.paragraph(
+                for: line.range, in: string, cache: blockStateCache
+              ) else { return nil }
+        return (line.range, prefix)
+    }
+
     /// Cycles a headline through its file's states, then back to no state.
     static func todoCycleEdit(
         in string: NSString,
@@ -127,19 +141,14 @@ enum OrgEditing {
         now: Date = Date(),
         timeZone: TimeZone = .current
     ) -> Edit? {
-        guard selectedRange.location >= 0,
-              NSMaxRange(selectedRange) <= string.length,
-              let line = LineContext(in: string, selectedRange: selectedRange),
-              NSMaxRange(selectedRange) <= line.contentEnd,
-              let prefix = headingPrefix(in: line.text),
-              case .ordinary = OrgBlockParser.paragraph(
-                for: line.range, in: string, cache: blockStateCache
-              ) else { return nil }
+        guard let line = taskHeading(
+            in: string, selectedRange: selectedRange, blockStateCache: blockStateCache
+        ) else { return nil }
         let todoKeywords = blockStateCache.todoKeywords(in: string)
         let keywords = todoKeywords.ordered
         guard let first = keywords.first else { return nil }
-        let start = line.range.location + prefix.utf16.count
-        let content = String(line.text.dropFirst(prefix.count))
+        let start = line.range.location + line.prefix.utf16.count
+        let content = String(string.substring(with: line.range).dropFirst(line.prefix.count))
         let token = String(content.prefix { !isHorizontalWhitespace($0) })
         let range: NSRange
         let replacement: String
@@ -632,16 +641,9 @@ enum OrgEditing {
     }
 
     private static func headingPrefix(in content: String) -> String? {
-        guard content.first == "*" else { return nil }
-
-        var index = content.startIndex
-        while index < content.endIndex, content[index] == "*" {
-            index = content.index(after: index)
-        }
-        guard let end = consumeHorizontalWhitespace(in: content, from: index) else {
-            return nil
-        }
-        return String(content[..<end])
+        guard let heading = OrgHeading(content),
+              heading.prefixRange.length > heading.markerRange.length else { return nil }
+        return (content as NSString).substring(with: heading.prefixRange)
     }
 
     private static func bulletPrefix(in content: String) -> String? {

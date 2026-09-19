@@ -76,6 +76,32 @@ final class OrgConfigurationTests: XCTestCase {
         XCTAssertNil(try OrgConfiguration.evaluate("").fontSize)
     }
 
+    func testFeaturesCanBeConfigured() throws {
+        let result = try OrgConfiguration.evaluate("""
+        #+BEGIN_SRC js
+        config.setFeature('prefixShortcuts', false);
+        config.setFeature('hideEmphasisMarkers', false);
+        config.setFeature('dragToReorder', false);
+        #+END_SRC
+        """)
+        XCTAssertFalse(result.features.prefixShortcuts)
+        XCTAssertFalse(result.features.hideEmphasisMarkers)
+        XCTAssertFalse(result.features.dragToReorder)
+        XCTAssertTrue(result.features.checkboxShortcut)
+    }
+
+    func testInvalidFeatureConfigurationIsRejected() {
+        for source in [
+            "config.setFeature('missing', false);",
+            "config.setFeature('logDone', 'yes');",
+            "config.setFeature(1, true);"
+        ] {
+            XCTAssertThrowsError(try OrgConfiguration.evaluate(
+                "#+BEGIN_SRC js\n\(source)\n#+END_SRC"
+            ))
+        }
+    }
+
     func testUnclosedJavaScriptBlockRejectsConfiguration() {
         XCTAssertThrowsError(try OrgConfiguration.evaluate("""
         #+BEGIN_SRC js
