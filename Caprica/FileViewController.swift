@@ -6,7 +6,7 @@
 import UIKit
 
 @MainActor
-private final class OrgTextView: UITextView {
+final class OrgTextView: UITextView {
     var willLayout: (() -> Void)?
     var didLayout: (() -> Void)?
     var preservesExpandedSection = false
@@ -216,7 +216,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         return bar
     }()
 
-    lazy var textView: UITextView = {
+    private(set) lazy var textView: OrgTextView = {
         let container = OrgTextContainer(size: CGSize(
             width: OrgTextContainer.sourceWidth, height: CGFloat.greatestFiniteMagnitude
         ))
@@ -528,7 +528,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === sourcePan else { return true }
-        guard (textView as? OrgTextView)?.isMovingFloatingCursor != true,
+        guard !textView.isMovingFloatingCursor,
               !(textView.gestureRecognizers ?? []).contains(where: {
                   $0 is UILongPressGestureRecognizer && ($0.state == .began || $0.state == .changed)
               }) else { return false }
@@ -642,7 +642,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
                 selection: textView.selectedRange,
                 minimumY: originalOffset.y
             )
-            (textView as? OrgTextView)?.preservesExpandedSection = true
+            textView.preservesExpandedSection = true
             updateExpandedSectionScroll()
         } else {
             // Moving the caret out of concealed text can trigger UIKit scrolling.
@@ -709,7 +709,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
     private func releaseExpandedSectionAnchor() {
         expandedSectionAnchor = nil
-        (textView as? OrgTextView)?.preservesExpandedSection = false
+        textView.preservesExpandedSection = false
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -872,7 +872,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         markerVisibilityUpdate?.cancel()
         let update = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            if (textView as? OrgTextView)?.isMovingSelection == true {
+            if textView.isMovingSelection {
                 updateMarkerVisibility()
                 return
             }
@@ -1047,7 +1047,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         // Selection callbacks can run synchronously while the storage is replaced.
         // Do not let fold ranges from the previous document inspect the new string.
         resetPresentationState()
-        document.text = text
         setText(text)
         applyInitialFoldVisibility()
         let textLength = textView.textStorage.length
@@ -1189,7 +1188,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     private func invalidateHighlighting(in range: NSRange) {
-        guard let contentStorage, range.length > 0 else { return }
+        guard let contentStorage else { return }
         let textStorage = textView.textStorage
         let validRange = NSIntersectionRange(
             range,

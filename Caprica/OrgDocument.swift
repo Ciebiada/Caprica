@@ -13,7 +13,6 @@ protocol OrgDocumentDelegate: AnyObject {
 nonisolated final class OrgDocument: UIDocument, @unchecked Sendable {
     private let lock = NSLock()
     private var storedText = ""
-    private var hasLoadedContents = false
     private var loadRevision = 0
 
     @MainActor weak var delegate: OrgDocumentDelegate?
@@ -33,9 +32,8 @@ nonisolated final class OrgDocument: UIDocument, @unchecked Sendable {
             throw CocoaError(.fileReadCorruptFile)
         }
         let (isReload, revision) = lock.withLock {
-            let isReload = hasLoadedContents
+            let isReload = loadRevision > 0
             storedText = text
-            hasLoadedContents = true
             loadRevision += 1
             return (isReload, loadRevision)
         }

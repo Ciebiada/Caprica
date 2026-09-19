@@ -16,7 +16,6 @@ nonisolated struct OrgConfiguration: Equatable, Sendable {
     /// Only complete, top-level JavaScript source blocks are executable. Keeping
     /// blank lines preserves init.org line numbers in JavaScript diagnostics.
     static func script(in text: String) throws -> String {
-        let begin = try NSRegularExpression(pattern: #"(?i)^\s*#\+begin_(\S+)(?:\s+(\S+))?.*$"#)
         var block: String?
         var executable = false
         var script: [String] = []
@@ -30,7 +29,7 @@ nonisolated struct OrgConfiguration: Equatable, Sendable {
                 } else {
                     script.append(executable ? line : "")
                 }
-            } else if let match = begin.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) {
+            } else if let match = beginExpression.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) {
                 let string = line as NSString
                 block = string.substring(with: match.range(at: 1)).lowercased()
                 let language = match.range(at: 2).location == NSNotFound ? "" : string.substring(with: match.range(at: 2)).lowercased()
@@ -45,6 +44,10 @@ nonisolated struct OrgConfiguration: Equatable, Sendable {
         }
         return script.joined(separator: "\n")
     }
+
+    private static let beginExpression = try! NSRegularExpression(
+        pattern: #"(?i)^\s*#\+begin_(\S+)(?:\s+(\S+))?.*$"#
+    )
 
     static func evaluate(_ text: String) throws -> Self {
         let script = try script(in: text)

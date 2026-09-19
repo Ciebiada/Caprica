@@ -1145,20 +1145,6 @@ enum OrgFolding {
         return NSRange(location: NSMaxRange(heading.headlineRange), length: 0)
     }
 
-    /// Returns the heading beginning at `lineRange`, together with the part of its
-    /// subtree that should disappear when it is folded. A heading needs at least
-    /// one character of body or a child heading to fold.
-    static func heading(
-        at lineRange: NSRange,
-        in string: NSString,
-        blockStateCache: OrgBlockParser.Cache
-    ) -> Heading? {
-        let outline = outline(in: string, blockStateCache: blockStateCache)
-        guard let index = outline.index(at: lineRange.location),
-              outline.headings[index].lineRange == lineRange else { return nil }
-        return heading(at: index, in: outline, string: string)
-    }
-
     static func editChangesStructure(
         in string: NSString,
         replacing range: NSRange,
@@ -1205,7 +1191,6 @@ enum OrgFolding {
             length: headlineEnd - lineRange.location
         )
         let contentStart = NSMaxRange(lineRange)
-        guard contentStart < string.length else { return nil }
 
         let contentEnd = NSMaxRange(outline.range(at: index))
         let contentRange = NSRange(
@@ -1260,19 +1245,6 @@ enum OrgFolding {
             heading: heading,
             hiddenRangeEndsAtDocumentEnd: heading.contentEndsAtDocumentEnd
         )
-    }
-
-    static func heading(
-        at location: Int,
-        in string: NSString,
-        blockStateCache: OrgBlockParser.Cache
-    ) -> Heading? {
-        guard location >= 0, location < string.length else { return nil }
-        let lineRange = string.lineRange(
-            for: NSRange(location: location, length: 0)
-        )
-        guard lineRange.location == location else { return nil }
-        return heading(at: lineRange, in: string, blockStateCache: blockStateCache)
     }
 
     private static func headingMarkerRange(inLine line: String) -> NSRange? {

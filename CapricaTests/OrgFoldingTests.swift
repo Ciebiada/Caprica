@@ -6,7 +6,7 @@ import UIKit
 final class OrgFoldingTests: XCTestCase {
     func testHeadingOwnsBodyAndDeeperHeadingsButStopsAtAPeer() throws {
         let text = "* Parent\nBody\n** Child\nChild body\n* Peer\nPeer body" as NSString
-        let heading = try XCTUnwrap(OrgFolding.heading(
+        let heading = try XCTUnwrap(OrgFolding.State().heading(
             at: 0,
             in: text,
             blockStateCache: OrgBlockParser.Cache()
@@ -22,7 +22,7 @@ final class OrgFoldingTests: XCTestCase {
 
     func testLeafHeadingsAreNotFoldable() {
         for text in ["* Leaf", "* Empty\n"] {
-            XCTAssertNil(OrgFolding.heading(
+            XCTAssertNil(OrgFolding.State().heading(
                 at: 0,
                 in: text as NSString,
                 blockStateCache: OrgBlockParser.Cache()
@@ -32,7 +32,7 @@ final class OrgFoldingTests: XCTestCase {
 
     func testWhitespaceBodyCanBeFoldedWithoutScanningItsContents() throws {
         let text = "* Empty\n  \n* Peer" as NSString
-        let heading = try XCTUnwrap(OrgFolding.heading(
+        let heading = try XCTUnwrap(OrgFolding.State().heading(
             at: 0,
             in: text,
             blockStateCache: OrgBlockParser.Cache()
@@ -55,7 +55,7 @@ final class OrgFoldingTests: XCTestCase {
 
     func testDeeperHeadingCountsAsContent() throws {
         let text = "* Parent\n** Child" as NSString
-        let heading = try XCTUnwrap(OrgFolding.heading(
+        let heading = try XCTUnwrap(OrgFolding.State().heading(
             at: 0,
             in: text,
             blockStateCache: OrgBlockParser.Cache()
@@ -66,7 +66,7 @@ final class OrgFoldingTests: XCTestCase {
     func testStarsInsideSourceBlocksAreNotHeadings() {
         let text = "#+begin_src\n* Not a heading\n#+end_src\n" as NSString
         let line = text.lineRange(for: NSRange(location: 12, length: 0))
-        XCTAssertNil(OrgFolding.heading(
+        XCTAssertNil(OrgFolding.State().heading(
             at: line,
             in: text,
             blockStateCache: OrgBlockParser.Cache()
@@ -75,7 +75,7 @@ final class OrgFoldingTests: XCTestCase {
 
     func testFoldingMovesOnlyASelectionThatWouldBecomeHidden() throws {
         let text = "* Heading\nBody\n* Peer" as NSString
-        let heading = try XCTUnwrap(OrgFolding.heading(
+        let heading = try XCTUnwrap(OrgFolding.State().heading(
             at: 0,
             in: text,
             blockStateCache: OrgBlockParser.Cache()
@@ -107,7 +107,7 @@ final class OrgFoldingTests: XCTestCase {
         )
 
         let finalHeadingText = "* Heading\nBody" as NSString
-        let finalHeading = try XCTUnwrap(OrgFolding.heading(
+        let finalHeading = try XCTUnwrap(OrgFolding.State().heading(
             at: 0,
             in: finalHeadingText,
             blockStateCache: OrgBlockParser.Cache()
@@ -125,7 +125,7 @@ final class OrgFoldingTests: XCTestCase {
     func testFoldStateFollowsAHeadingWhenAnEarlierEditMovesIt() throws {
         let original = "Before\n* Heading\nBody" as NSString
         let cache = OrgBlockParser.Cache()
-        let heading = try XCTUnwrap(OrgFolding.heading(
+        let heading = try XCTUnwrap(OrgFolding.State().heading(
             at: original.lineRange(for: NSRange(location: 7, length: 0)),
             in: original,
             blockStateCache: cache
@@ -315,7 +315,7 @@ final class OrgFoldingTests: XCTestCase {
     func testFoldStateClampsSelectionsOutOfCollapsedContent() throws {
         let text = "* Heading\nBody\n* Peer" as NSString
         let cache = OrgBlockParser.Cache()
-        let heading = try XCTUnwrap(OrgFolding.heading(
+        let heading = try XCTUnwrap(OrgFolding.State().heading(
             at: 0,
             in: text,
             blockStateCache: cache
@@ -347,7 +347,7 @@ final class OrgFoldingTests: XCTestCase {
         let text = "* Parent\n** Child\nChild body" as NSString
         let cache = OrgBlockParser.Cache()
         let state = OrgFolding.State()
-        let parent = try XCTUnwrap(OrgFolding.heading(
+        let parent = try XCTUnwrap(OrgFolding.State().heading(
             at: 0,
             in: text,
             blockStateCache: cache
@@ -379,7 +379,7 @@ final class OrgFoldingTests: XCTestCase {
         """ as NSString
         let cache = OrgBlockParser.Cache()
         let state = OrgFolding.State()
-        let parent = try XCTUnwrap(OrgFolding.heading(
+        let parent = try XCTUnwrap(OrgFolding.State().heading(
             at: 0,
             in: text,
             blockStateCache: cache
@@ -425,7 +425,7 @@ final class OrgFoldingTests: XCTestCase {
         let text = "* Heading\nBody" as NSString
         let cache = OrgBlockParser.Cache()
         let state = OrgFolding.State()
-        let heading = try XCTUnwrap(OrgFolding.heading(
+        let heading = try XCTUnwrap(OrgFolding.State().heading(
             at: 0,
             in: text,
             blockStateCache: cache
@@ -459,7 +459,7 @@ final class OrgFoldingTests: XCTestCase {
         """ as NSString
         let cache = OrgBlockParser.Cache()
         let state = OrgFolding.State()
-        let parent = try XCTUnwrap(OrgFolding.heading(
+        let parent = try XCTUnwrap(OrgFolding.State().heading(
             at: 0,
             in: text,
             blockStateCache: cache

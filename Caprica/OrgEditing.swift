@@ -586,33 +586,25 @@ enum OrgEditing {
         let indentation = leadingIndentation(in: line)
         let content = String(line.dropFirst(indentation.count))
 
-        if let checkbox = checkboxPrefix(in: content) {
-            return Prefix(
-                indentation: indentation,
-                marker: checkbox.marker,
-                kind: .checkbox(checkbox.bullet)
-            )
-        }
-
         if indentation.isEmpty, let marker = headingPrefix(in: content) {
             return Prefix(indentation: indentation, marker: marker, kind: .heading)
         }
 
         if let marker = bulletPrefix(in: content) {
+            let bullet = String(marker.prefix(1))
+            if let checkbox = checkboxPrefix(in: content, bulletMarker: marker) {
+                return Prefix(indentation: indentation, marker: checkbox, kind: .checkbox(bullet))
+            }
             return Prefix(
                 indentation: indentation,
                 marker: marker,
-                kind: .bullet(String(marker.prefix(1)))
+                kind: .bullet(bullet)
             )
         }
         return nil
     }
 
-    private static func checkboxPrefix(in content: String) -> (bullet: String, marker: String)? {
-        guard let first = content.first, let bulletMarker = bulletPrefix(in: content) else {
-            return nil
-        }
-
+    private static func checkboxPrefix(in content: String, bulletMarker: String) -> String? {
         let checkboxStart = content.index(content.startIndex, offsetBy: bulletMarker.count)
         guard checkboxStart < content.endIndex, content[checkboxStart] == "[" else { return nil }
         let stateIndex = content.index(after: checkboxStart)
@@ -636,10 +628,7 @@ enum OrgEditing {
             end = whitespaceEnd
         }
 
-        return (
-            bullet: String(first),
-            marker: String(content[..<end])
-        )
+        return String(content[..<end])
     }
 
     private static func headingPrefix(in content: String) -> String? {
