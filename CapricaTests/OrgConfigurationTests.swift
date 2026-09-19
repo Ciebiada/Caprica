@@ -11,9 +11,13 @@ final class OrgConfigurationTests: XCTestCase {
         #+begin_src javascript :results silent
         config.loadTheme(theme);
         config.setAppearance("dark");
+        config.setFontSize(19.5);
         #+end_src
         """)
-        XCTAssertEqual(result, OrgConfiguration(theme: .gruvbox, appearance: .dark))
+        XCTAssertEqual(
+            result,
+            OrgConfiguration(theme: .gruvbox, appearance: .dark, fontSize: 19.5)
+        )
     }
 
     func testExamplesAndOtherLanguagesAreNotEvaluated() throws {
@@ -35,6 +39,10 @@ final class OrgConfigurationTests: XCTestCase {
             "config.loadTheme(\"missing\");",
             "config.setAppearance(1);",
             "config.setAppearance(null);",
+            "config.setFontSize('18');",
+            "config.setFontSize(0);",
+            "config.setFontSize(-1);",
+            "config.setFontSize(Infinity);",
             "config.loadTheme(\"gruvbox\"); throw new Error('failure');",
             "const = ;"
         ] {
@@ -48,7 +56,24 @@ final class OrgConfigurationTests: XCTestCase {
             let result = try OrgConfiguration.evaluate("#+BEGIN_SRC js\nconfig.setAppearance('\(appearance)');\n#+END_SRC")
             XCTAssertEqual(result.appearance.rawValue, appearance)
         }
-        XCTAssertEqual(try OrgConfiguration.evaluate(""), OrgConfiguration())
+        let defaults = try OrgConfiguration.evaluate("")
+        XCTAssertEqual(defaults, OrgConfiguration())
+        XCTAssertEqual(defaults.theme, .caprica)
+    }
+
+    func testCapricaThemeIsSupported() throws {
+        let result = try OrgConfiguration.evaluate(
+            "#+BEGIN_SRC js\nconfig.loadTheme('caprica');\n#+END_SRC"
+        )
+        XCTAssertEqual(result.theme, .caprica)
+    }
+
+    func testFontSizeAndFreshDefault() throws {
+        let result = try OrgConfiguration.evaluate(
+            "#+BEGIN_SRC js\nconfig.setFontSize(22);\n#+END_SRC"
+        )
+        XCTAssertEqual(result.fontSize, 22)
+        XCTAssertNil(try OrgConfiguration.evaluate("").fontSize)
     }
 
     func testUnclosedJavaScriptBlockRejectsConfiguration() {

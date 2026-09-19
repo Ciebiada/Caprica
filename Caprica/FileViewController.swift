@@ -7,15 +7,49 @@ import UIKit
 
 @MainActor
 private final class OrgTextView: UITextView {
+    var willLayout: (() -> Void)?
     var didLayout: (() -> Void)?
     var preservesExpandedSection = false
+    var revealSourceCaret: (() -> Void)?
+    private(set) var isMovingFloatingCursor = false
+
+    override func beginFloatingCursor(at point: CGPoint) {
+        isMovingFloatingCursor = true
+        super.beginFloatingCursor(at: point)
+    }
+
+    override func endFloatingCursor() {
+        super.endFloatingCursor()
+        isMovingFloatingCursor = false
+    }
+
+    var isMovingSelection: Bool {
+        isMovingFloatingCursor || (gestureRecognizers ?? []).contains {
+            $0.state == .began || $0.state == .changed
+        }
+    }
 
     override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
         guard !preservesExpandedSection else { return }
-        super.scrollRectToVisible(rect, animated: animated)
+        revealSourceCaret?()
+        var verticalRect = rect
+        verticalRect.origin.x = 0
+        verticalRect.size.width = bounds.width
+        super.scrollRectToVisible(verticalRect, animated: animated)
+    }
+
+    override var contentOffset: CGPoint {
+        get { super.contentOffset }
+        set { super.contentOffset = CGPoint(x: 0, y: newValue.y) }
+    }
+
+    override var contentSize: CGSize {
+        get { super.contentSize }
+        set { super.contentSize = CGSize(width: bounds.width, height: newValue.height) }
     }
 
     override func layoutSubviews() {
+        willLayout?()
         super.layoutSubviews()
         didLayout?()
     }
@@ -80,6 +114,14 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     private var pendingTextChange: PendingTextChange?
     private var pendingBlockInvalidationStart: Int?
     private let blockStateCache = OrgBlockParser.Cache()
+    private let sourceScrolling = OrgSourceScrolling()
+    private var panningSourceBlock: NSRange?
+    private var sourcePanStart: CGFloat = 0
+    private var sourcePanMaximum: CGFloat = 0
+    private var revealingSourceCaret = false
+    private lazy var sourcePan = UIPanGestureRecognizer(
+        target: self, action: #selector(panSourceBlock(_:))
+    )
     private let foldState = OrgFolding.State()
     private var reorderInteraction: OrgReorderInteraction?
     private struct ExpandedSectionAnchor {
@@ -99,6 +141,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
 
     private static let keyboardToolbarHeight: CGFloat = 44
     private static let keyboardToolbarSpacing: CGFloat = 8
+    private var markerVisibilityUpdate: DispatchWorkItem?
 
     private lazy var foldButton: UIButton = {
         let button = UIButton(type: .system)
@@ -174,18 +217,45 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }()
 
     lazy var textView: UITextView = {
-        let textView = OrgTextView(usingTextLayoutManager: true)
+        let container = OrgTextContainer(size: CGSize(
+            width: OrgTextContainer.sourceWidth, height: CGFloat.greatestFiniteMagnitude
+        ))
+        let content = NSTextContentStorage()
+        let layout = NSTextLayoutManager()
+        content.addTextLayoutManager(layout)
+        layout.textContainer = container
+        let textView = OrgTextView(frame: .zero, textContainer: container)
+        container.sourceOffset = { [weak self, weak textView] location in
+            guard let self, let textView else { return nil }
+            let string = textView.textStorage.mutableString
+            guard !self.foldState.isHidden(location), let block = self.sourceScrolling.block(
+                at: location, in: string, cache: self.blockStateCache
+            ) else { return nil }
+            if self.sourceScrolling.offset(for: block) > 0 {
+                self.sourceScrolling.setOffset(
+                    self.sourceScrolling.offset(for: block), for: block,
+                    maximum: self.sourceMaximumOffset(for: block)
+                )
+            }
+            return self.sourceScrolling.offset(for: block)
+        }
+        textView.revealSourceCaret = { [weak self] in self?.revealSourceCaret() }
         textView.isEditable = false
         textView.backgroundColor = OrgTheme.backgroundColor
         textView.textColor = OrgTheme.textColor
         textView.alwaysBounceVertical = true
         textView.keyboardDismissMode = .interactive
-        textView.font = .preferredFont(forTextStyle: .body)
+        textView.isDirectionalLockEnabled = true
+        textView.font = OrgTheme.bodyFont
         textView.adjustsFontForContentSizeCategory = true
         textView.typingAttributes = OrgTheme.bodyAttributes
         textView.textContainerInset = UIEdgeInsets(top: 16, left: 12, bottom: 16, right: 12)
+        textView.textContainer.widthTracksTextView = false
         textView.textStorage.delegate = self
         textView.textLayoutManager?.delegate = self
+        textView.willLayout = { [weak self] in
+            self?.updateWrappingWidth()
+        }
         textView.didLayout = { [weak self] in
             self?.updateExpandedSectionScroll()
         }
@@ -241,6 +311,10 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         title = file.name
         navigationItem.largeTitleDisplayMode = .never
         textView.delegate = self
+        sourcePan.delegate = self
+        sourcePan.maximumNumberOfTouches = 1
+        textView.addGestureRecognizer(sourcePan)
+        textView.panGestureRecognizer.require(toFail: sourcePan)
         let reorder = OrgReorderInteraction(textView: textView, folds: foldState, cache: blockStateCache)
         reorder.isEnabled = { [weak self] in self?.features.dragToReorder == true }
         reorder.performMove = { [weak self] move in
@@ -264,8 +338,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             UITraitPreferredContentSizeCategory.self,
             UITraitUserInterfaceStyle.self
         ]) { (controller: FileViewController, _) in
-            controller.invalidateHighlighting()
-            controller.textView.setNeedsLayout()
+            controller.refreshTheme()
         }
         // TextKit 2 asks its content storage delegate to build a paragraph only when
         // it is about to lay that paragraph out, so styling costs what is on screen
@@ -275,11 +348,16 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     @objc private func configurationDidChange() {
+        refreshTheme()
+    }
+
+    private func refreshTheme() {
         let selection = textView.selectedRange
         view.backgroundColor = OrgTheme.backgroundColor
         textView.backgroundColor = OrgTheme.backgroundColor
-        textView.textStorage.addAttribute(
-            .foregroundColor, value: OrgTheme.textColor,
+        textView.font = OrgTheme.bodyFont
+        textView.textStorage.addAttributes(
+            OrgTheme.bodyAttributes,
             range: NSRange(location: 0, length: textView.textStorage.length)
         )
         textView.selectedRange = selection
@@ -434,7 +512,6 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         }
         updateMarkerVisibility()
         updateFoldButtonState()
-        updateAutocapitalization()
     }
 
     func gestureRecognizer(
@@ -447,6 +524,76 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             return foldMarkerHeading(at: point) != nil || checkboxMarkerRange(at: point) != nil
         }
         return true
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === sourcePan else { return true }
+        guard (textView as? OrgTextView)?.isMovingFloatingCursor != true,
+              !(textView.gestureRecognizers ?? []).contains(where: {
+                  $0 is UILongPressGestureRecognizer && ($0.state == .began || $0.state == .changed)
+              }) else { return false }
+        let velocity = sourcePan.velocity(in: textView)
+        guard abs(velocity.x) > abs(velocity.y),
+              let position = textView.closestPosition(to: sourcePan.location(in: textView)) else {
+            return false
+        }
+        let location = textView.offset(from: textView.beginningOfDocument, to: position)
+        guard !foldState.isHidden(location),
+              let block = sourceScrolling.block(
+                at: location, in: textView.textStorage.mutableString, cache: blockStateCache
+              ) else { return false }
+        let maximum = sourceMaximumOffset(for: block)
+        guard maximum > 0 else { return false }
+        panningSourceBlock = block
+        sourcePanStart = sourceScrolling.offset(for: block)
+        sourcePanMaximum = maximum
+        return true
+    }
+
+    @objc private func panSourceBlock(_ gesture: UIPanGestureRecognizer) {
+        guard let block = panningSourceBlock else { return }
+        if gesture.state == .began || gesture.state == .changed {
+            if sourceScrolling.setOffset(
+                sourcePanStart - gesture.translation(in: textView).x,
+                for: block, maximum: sourcePanMaximum
+            ) {
+                invalidateHighlighting(in: block)
+                textView.setNeedsLayout()
+            }
+        } else {
+            panningSourceBlock = nil
+        }
+    }
+
+    private func sourceMaximumOffset(for block: NSRange) -> CGFloat {
+        sourceScrolling.maximumOffset(
+            for: block, in: textView.textStorage.mutableString,
+            viewportWidth: max(1, textViewportWidth - 2 * textView.textContainer.lineFragmentPadding)
+        )
+    }
+
+    private func revealSourceCaret() {
+        guard !revealingSourceCaret, panningSourceBlock == nil,
+              textView.isFirstResponder, textView.selectedRange.length == 0,
+              let selection = textView.selectedTextRange,
+              let block = sourceScrolling.block(
+                at: textView.selectedRange.location,
+                in: textView.textStorage.mutableString, cache: blockStateCache
+              ) else { return }
+        revealingSourceCaret = true
+        defer { revealingSourceCaret = false }
+        let caret = textView.caretRect(for: selection.end)
+        let left = textView.textContainerInset.left + textView.textContainer.lineFragmentPadding
+        let right = textView.bounds.width - textView.textContainerInset.right
+            - textView.textContainer.lineFragmentPadding
+        let delta = caret.minX < left ? caret.minX - left : max(0, caret.maxX - right)
+        if sourceScrolling.setOffset(
+            sourceScrolling.offset(for: block) + delta,
+            for: block, maximum: sourceMaximumOffset(for: block)
+        ) {
+            invalidateHighlighting(in: block)
+            textView.setNeedsLayout()
+        }
     }
 
     @objc private func didTapMarker(_ gestureRecognizer: UITapGestureRecognizer) {
@@ -719,10 +866,17 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
     }
 
     private func updateMarkerVisibility() {
-        // Let UIKit finish placing the cursor before invalidating the tapped
-        // paragraph's layout. Read the settled selection, not the callback's.
-        DispatchQueue.main.async { [weak self] in
+        // Caret scrubbing generates a stream of selection callbacks. Rebuilding
+        // paragraphs (or reloading the keyboard) during that stream changes the
+        // geometry UIKit is using to position the caret. Wait until it settles.
+        markerVisibilityUpdate?.cancel()
+        let update = DispatchWorkItem { [weak self] in
             guard let self else { return }
+            if (textView as? OrgTextView)?.isMovingSelection == true {
+                updateMarkerVisibility()
+                return
+            }
+            updateAutocapitalization()
             let selection = textView.isFirstResponder ? textView.selectedRange : nil
             let previousSelection = highlightingSelection
             highlightingSelection = selection
@@ -733,6 +887,8 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             )
             textView.setNeedsLayout()
         }
+        markerVisibilityUpdate = update
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: update)
     }
 
     func textView(
@@ -925,7 +1081,23 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
         )
     }
 
+    private var textViewportWidth: CGFloat {
+        max(0, textView.bounds.width
+            - textView.textContainerInset.left - textView.textContainerInset.right)
+    }
+
+    /// Resize the wrapping region before UIKit lays out or hit-tests any text.
+    private func updateWrappingWidth() {
+        guard let container = textView.textContainer as? OrgTextContainer else { return }
+        let width = max(1, textViewportWidth)
+        guard abs(width - container.viewportWidth) > 0.5 else { return }
+        container.viewportWidth = width
+        invalidateHighlighting()
+    }
+
     private func resetPresentationState() {
+        sourceScrolling.reset()
+        panningSourceBlock = nil
         pendingTextChange = nil
         releaseExpandedSectionAnchor()
         blockStateCache.reset()
@@ -982,7 +1154,7 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
                effectiveRange: nil
            ) as? UIColor {
             fragment.sourceBlockBackground = color
-            fragment.sourceBlockWidth = textView.textContainer.size.width
+            fragment.sourceBlockWidth = textViewportWidth
         }
         if foldState.hasFoldMarkers, let heading = foldState.heading(
             at: offset,
@@ -1159,10 +1331,12 @@ final class FileViewController: UIViewController, UITextViewDelegate, OrgDocumen
             // Reloads and edits that bypass shouldChangeTextIn have no old-text
             // analysis. Rebuild instead of reusing offsets from another string.
             foldState.reset()
+            sourceScrolling.reset()
             blockStateCache.reset()
             pendingBlockInvalidationStart = 0
             return
         }
+        sourceScrolling.prepareEdit(pending.range, replacementLength: pending.replacement.utf16.count)
         // UIKit can widen or transform its storage notification with typing,
         // correction, or spelling work. The delegate callback still describes the
         // original edit against the old string, so it is the reliable source for

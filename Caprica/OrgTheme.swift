@@ -12,6 +12,7 @@ enum OrgTheme {
         switch AppConfiguration.shared.current.theme {
         case .oledpuccin: .oledpuccin
         case .gruvbox: .gruvbox
+        case .caprica: .caprica
         }
     }
 
@@ -20,35 +21,40 @@ enum OrgTheme {
         monospaced: Bool = false
     ) -> UIFont {
         return font(
-            for: .body,
             with: traits.union(.traitBold),
             monospaced: monospaced
         )
     }
 
-    static var bodyFont: UIFont { font(for: .body) }
+    static var bodyFont: UIFont { font() }
 
     /// Source blocks use the body text's Dynamic Type size, but keep the fixed-width
     /// face Org uses to distinguish code from prose.
-    static var sourceFont: UIFont { font(for: .body, monospaced: true) }
+    static var sourceFont: UIFont { font(monospaced: true) }
 
-    static var boldFont: UIFont { font(for: .body, with: .traitBold) }
-    static var italicFont: UIFont { font(for: .body, with: .traitItalic) }
+    static var boldFont: UIFont { font(with: .traitBold) }
+    static var italicFont: UIFont { font(with: .traitItalic) }
     static var boldItalicFont: UIFont {
-        font(for: .body, with: [.traitBold, .traitItalic])
+        font(with: [.traitBold, .traitItalic])
     }
     private static var fonts: [String: UIFont] = [:]
 
     private static func font(
-        for textStyle: UIFont.TextStyle,
         with traits: UIFontDescriptor.SymbolicTraits = [],
         monospaced: Bool = false
     ) -> UIFont {
         let category = UITraitCollection.current.preferredContentSizeCategory.rawValue
-        let key = "\(category)-\(textStyle.rawValue)-\(traits.rawValue)-\(monospaced)"
+        let configuredSize = AppConfiguration.shared.current.fontSize
+        let key = "\(category)-\(traits.rawValue)-\(monospaced)-\(String(describing: configuredSize))"
         if let font = fonts[key] { return font }
 
-        let base = UIFont.preferredFont(forTextStyle: textStyle)
+        let base: UIFont
+        if let configuredSize {
+            let unscaled = UIFont.systemFont(ofSize: configuredSize)
+            base = UIFontMetrics(forTextStyle: .body).scaledFont(for: unscaled)
+        } else {
+            base = UIFont.preferredFont(forTextStyle: .body)
+        }
         if monospaced {
             let weight: UIFont.Weight = traits.contains(.traitBold) ? .bold : .regular
             let font = UIFont.monospacedSystemFont(ofSize: base.pointSize, weight: weight)
@@ -114,8 +120,8 @@ enum OrgTheme {
     static var doneHighlightColor: UIColor { current.doneHighlightColor }
     static var inlineCodeColor: UIColor { current.inlineCodeColor }
     static var verbatimBackgroundColor: UIColor { current.verbatimBackgroundColor }
-    // Catppuccin's org-special-keyword face and Org Modern's date/time faces.
-    static var planningKeywordColor: UIColor { dynamicColor(light: 0x8839EF, dark: 0xCBA6F7) }
+    static var planningKeywordColor: UIColor { current.planningKeywordColor }
+    // Org Modern's date/time faces.
     static var activeDateColor: UIColor { dynamicColor(light: 0x000000, dark: 0xFFFFFF) }
     static var activeDateHighlightColor: UIColor { dynamicColor(light: 0xE5E5E5, dark: 0x333333) }
     static var activeTimeColor: UIColor { dynamicColor(light: 0xFFFFFF, dark: 0x000000) }
@@ -143,6 +149,7 @@ enum OrgTheme {
         let doneHighlightColor: UIColor
         let inlineCodeColor: UIColor
         let verbatimBackgroundColor: UIColor
+        let planningKeywordColor: UIColor
 
         static let gruvbox = Palette(
             backgroundColor: .systemBackground,
@@ -161,7 +168,30 @@ enum OrgTheme {
             todoHighlightColor: dynamicColor(light: 0x79740E, dark: 0xB8BB26),
             doneHighlightColor: dynamicColor(light: 0xE5E5E5, dark: 0x333333),
             inlineCodeColor: dynamicColor(light: 0x427B58, dark: 0x8EC07C),
-            verbatimBackgroundColor: .clear
+            verbatimBackgroundColor: .clear,
+            planningKeywordColor: dynamicColor(light: 0x8839EF, dark: 0xCBA6F7)
+        )
+
+        /// Gruvbox with Caprica's heading colors.
+        static let caprica = Palette(
+            backgroundColor: .systemBackground,
+            textColor: UIColor.label.withAlphaComponent(0.8),
+            headingColors: [
+                dynamicColor(light: 0xE95389, dark: 0xFF8BC2),
+                dynamicColor(light: 0x8A951C, dark: 0xC6D156),
+                dynamicColor(light: 0x019FCC, dark: 0x36D8FF)
+            ],
+            blockDelimiterColor: .secondaryLabel,
+            sourceBlockBackgroundColor: .secondarySystemBackground,
+            sourceBlockTextColor: UIColor.label.withAlphaComponent(0.8),
+            doneHeadingColor: .secondaryLabel,
+            todoColor: .systemBackground,
+            doneColor: .label,
+            todoHighlightColor: dynamicColor(light: 0x8A951C, dark: 0xC6D156),
+            doneHighlightColor: .systemGray5,
+            inlineCodeColor: dynamicColor(light: 0x019FCC, dark: 0x36D8FF),
+            verbatimBackgroundColor: .clear,
+            planningKeywordColor: .secondaryLabel
         )
 
         /// Catppuccin Latte in light appearance and Mocha in dark appearance,
@@ -189,7 +219,8 @@ enum OrgTheme {
             todoHighlightColor: dynamicColor(light: 0xFE640B, dark: 0xFAB387),
             doneHighlightColor: dynamicColor(light: 0xCCD0DA, dark: 0x313244),
             inlineCodeColor: dynamicColor(light: 0x40A02B, dark: 0xA6E3A1),
-            verbatimBackgroundColor: dynamicColor(light: 0xE6E9EF, dark: 0x010101)
+            verbatimBackgroundColor: dynamicColor(light: 0xE6E9EF, dark: 0x010101),
+            planningKeywordColor: dynamicColor(light: 0x8839EF, dark: 0xCBA6F7)
         )
     }
 

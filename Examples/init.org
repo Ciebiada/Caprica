@@ -7,10 +7,10 @@ are ignored. Header arguments are not interpreted.
 
 * Theme
 
-Caprica supports one active theme: oledpuccin (the default) or gruvbox.
+Caprica supports one active theme: caprica (the default), oledpuccin, or gruvbox.
 
 #+BEGIN_SRC js
-config.loadTheme("oledpuccin");
+config.loadTheme("caprica");
 #+END_SRC
 
 * Appearance
@@ -21,6 +21,15 @@ and the file list. Theme colors follow the selected appearance.
 
 #+BEGIN_SRC javascript
 config.setAppearance("system");
+#+END_SRC
+
+* Font size
+
+config.setFontSize sets the editor's body font size in points. The default is
+the system body size. The configured size continues to scale with Dynamic Type.
+
+#+BEGIN_SRC js
+config.setFontSize(17);
 #+END_SRC
 
 * Reloading

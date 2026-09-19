@@ -42,7 +42,7 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
         let top = first.typographicBounds.minY - halfSpacing - pixelOverlap
         let bottom = last.typographicBounds.maxY + halfSpacing + pixelOverlap
         return CGRect(
-            x: 0,
+            x: -layoutFragmentFrame.minX,
             y: top,
             width: sourceBlockWidth,
             height: bottom - top
@@ -66,12 +66,24 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
 
     override var renderingSurfaceBounds: CGRect {
         var bounds = super.renderingSurfaceBounds
-        if let rect = sourceBlockRect { bounds = bounds.union(rect) }
+        if let rect = sourceBlockRect {
+            bounds = bounds.union(rect)
+            bounds.origin.x = rect.minX
+            bounds.size.width = rect.width
+        }
         if let rect = foldMarkerRect { bounds = bounds.union(rect) }
         return bounds
     }
 
     override func draw(at point: CGPoint, in context: CGContext) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        if let rect = sourceBlockRect {
+            context.clip(to: CGRect(
+                x: point.x + rect.minX, y: point.y + renderingSurfaceBounds.minY,
+                width: rect.width, height: renderingSurfaceBounds.height
+            ))
+        }
         if let color = sourceBlockBackground, let rect = sourceBlockRect {
             context.saveGState()
             context.setFillColor(color.cgColor)
@@ -214,22 +226,32 @@ enum OrgHighlighter {
                 features: features,
                 selectedRange: selectedRange
             )
-        case let .delimiter(prefixRange, isSource):
+        case let .delimiter(prefixRange):
             return delimiterStyles(
                 inLine: line,
                 prefixRange: prefixRange,
-                backgroundColor: isSource ? OrgTheme.sourceBlockBackgroundColor : nil
+                paragraphLocation: range.location,
+                features: features,
+                selectedRange: selectedRange,
+                backgroundColor: OrgTheme.sourceBlockBackgroundColor
             )
         case .sourceBody:
             return sourceStyles(inLine: line)
         case .quoteBody:
-            return emphasisStyles(
+            var styles = [Style(
+                range: NSRange(location: 0, length: (line as NSString).length),
+                attributes: [
+                    .orgSourceBlockBackground: OrgTheme.sourceBlockBackgroundColor
+                ]
+            )]
+            styles.append(contentsOf: emphasisStyles(
                 inLine: line,
                 paragraphLocation: range.location,
                 features: features,
                 selectedRange: selectedRange,
                 headingMarkerRange: nil
-            )
+            ))
+            return styles
         }
     }
 
@@ -245,18 +267,12 @@ enum OrgHighlighter {
             in: line,
             range: NSRange(location: 0, length: nsLine.length)
         ) {
-            let prefixRange = match.range(at: 2)
             return delimiterStyles(
                 inLine: line,
-                prefixRange: prefixRange,
-                hidePrefix: features.hideEmphasisMarkers && !selection(
-                    selectedRange,
-                    touches: NSRange(
-                        location: prefixRange.location,
-                        length: NSMaxRange(match.range) - prefixRange.location
-                    ),
-                    paragraphLocation: paragraphLocation
-                )
+                prefixRange: match.range(at: 2),
+                paragraphLocation: paragraphLocation,
+                features: features,
+                selectedRange: selectedRange
             )
         }
 
@@ -585,7 +601,9 @@ enum OrgHighlighter {
     private static func delimiterStyles(
         inLine line: String,
         prefixRange: NSRange,
-        hidePrefix: Bool = true,
+        paragraphLocation: Int,
+        features: OrgFeatures,
+        selectedRange: NSRange?,
         backgroundColor: UIColor? = nil
     ) -> [Style] {
         let nsLine = line as NSString
@@ -609,7 +627,11 @@ enum OrgHighlighter {
                 attributes: delimiterAttributes
             )
         ]
-        if hidePrefix {
+        if features.hideEmphasisMarkers && !selection(
+            selectedRange,
+            touches: NSRange(location: 0, length: contentLength),
+            paragraphLocation: paragraphLocation
+        ) {
             styles.append(Style(
                 range: prefixRange,
                 attributes: [
