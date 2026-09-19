@@ -160,15 +160,20 @@ enum OrgBlockParser {
             with: replacement
         )
 
-        let oldHeading = OrgHeading(oldSlice as String)
-        let newHeading = OrgHeading(newSlice as String)
+        // The delimiter probe can include the preceding line. Compare the heading
+        // on the edited line, especially when inserting or deleting its first star.
+        let lineStart = string.lineRange(for: NSRange(location: range.location, length: 0)).location
+            - affectedRange.location
+        let oldHeading = OrgHeading(oldSlice.substring(from: lineStart))
+        let newHeading = OrgHeading(newSlice.substring(from: lineStart))
+        let delimitersChanged = delimiterSequence(in: oldSlice) != delimiterSequence(in: newSlice)
         let editedText = string.substring(with: range)
-        let structureChanged = editedText.contains("\n") || editedText.contains("\r")
+        let structureChanged = delimitersChanged || editedText.contains("\n") || editedText.contains("\r")
             || replacement.contains("\n") || replacement.contains("\r")
             || oldHeading?.markerRange != newHeading?.markerRange
         return EditImpact(
             paragraphStart: affectedRange.location,
-            delimitersChanged: delimiterSequence(in: oldSlice) != delimiterSequence(in: newSlice),
+            delimitersChanged: delimitersChanged,
             structureChanged: structureChanged,
             todoKeywordsChanged: OrgTodoKeywords.directives(in: oldSlice)
                 != OrgTodoKeywords.directives(in: newSlice)

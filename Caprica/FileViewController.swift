@@ -37,7 +37,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         case failed
     }
 
-    /// What `init.org` will eventually configure. Presentation and keyboard settings
+    /// Configured by `init.org`. Presentation and keyboard settings
     /// take effect immediately; editing behaviours apply on the next keystroke.
     var features: OrgFeatures = .default {
         didSet {

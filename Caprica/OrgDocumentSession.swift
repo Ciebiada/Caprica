@@ -6,7 +6,6 @@ final class OrgDocumentSession: OrgDocumentDelegate {
     let url: URL
     private(set) var document: OrgDocument?
     private var isOpen = false
-    private var generation = 0
 
     var didOpen: ((Bool, OrgDocument) -> Void)?
     var didReload: ((String) -> Void)?
@@ -14,13 +13,7 @@ final class OrgDocumentSession: OrgDocumentDelegate {
     init(url: URL) { self.url = url }
 
     func open(undoManager: UndoManager?) {
-        generation += 1
-        let currentGeneration = generation
-        let wasOpen = isOpen
-        isOpen = false
-        // An opening UIDocument cannot be cancelled reliably. Its completion will
-        // close it when the generation no longer matches.
-        if wasOpen, let document { document.close(completionHandler: nil) }
+        close()
 
         let document = OrgDocument(fileURL: url)
         document.delegate = self
@@ -28,9 +21,7 @@ final class OrgDocumentSession: OrgDocumentDelegate {
         self.document = document
         document.open { [weak self, document] success in
             MainActor.assumeIsolated {
-                guard let self,
-                      self.generation == currentGeneration,
-                      self.document === document else {
+                guard let self, self.document === document else {
                     if success { document.close(completionHandler: nil) }
                     return
                 }
@@ -41,7 +32,7 @@ final class OrgDocumentSession: OrgDocumentDelegate {
     }
 
     func close() {
-        generation += 1
+        // An in-flight open closes itself when its completion sees a stale document.
         if isOpen { document?.close(completionHandler: nil) }
         isOpen = false
         document = nil

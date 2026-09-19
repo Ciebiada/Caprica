@@ -180,21 +180,49 @@ final class OrgFoldingTests: XCTestCase {
     func testEditStructureDetectionOnlyInvalidatesSyntaxChanges() {
         let text = "* Heading\nBody" as NSString
 
-        XCTAssertFalse(OrgFolding.editChangesStructure(
+        XCTAssertFalse(OrgBlockParser.editImpact(
             in: text,
             replacing: NSRange(location: 3, length: 1),
             with: "x"
-        ))
-        XCTAssertTrue(OrgFolding.editChangesStructure(
+        ).structureChanged)
+        XCTAssertTrue(OrgBlockParser.editImpact(
             in: text,
             replacing: NSRange(location: 0, length: 1),
             with: ""
-        ))
-        XCTAssertTrue(OrgFolding.editChangesStructure(
+        ).structureChanged)
+        XCTAssertTrue(OrgBlockParser.editImpact(
             in: text,
             replacing: NSRange(location: 9, length: 0),
             with: "\n"
-        ))
+        ).structureChanged)
+    }
+
+    func testStructuralEditsRebuildTheCachedOutline() {
+        let cases: [(String, String, String)] = [
+            ("Intro\n* Heading\nBody", "*", ""),
+            ("Intro\nHeading\nBody", "Heading", "* Heading"),
+            ("* Parent\n** Child\nBody", "**", "*"),
+            ("#+begin_src\n* Hidden\nBody\n#+end_src", "begin_src", "begin_other"),
+            ("#+begin_other\n* Visible\nBody\n#+end_src", "begin_other", "begin_src"),
+            ("#+begin_src\nCode\n#+end_src\n* Visible\nBody", "end_src", "end_other")
+        ]
+        for (original, removed, replacement) in cases {
+            let text = NSMutableString(string: original)
+            let cache = OrgBlockParser.Cache()
+            let state = OrgFolding.State()
+            _ = state.visibleFoldableHeadings(in: text, blockStateCache: cache)
+            let range = text.range(of: removed)
+            let impact = OrgBlockParser.editImpact(in: text, replacing: range, with: replacement)
+            XCTAssertTrue(impact.structureChanged, original)
+            state.prepareForEdit(replacing: range, with: replacement, structureChanged: impact.structureChanged)
+            text.replaceCharacters(in: range, with: replacement)
+            cache.invalidate(from: impact.paragraphStart)
+            XCTAssertEqual(
+                state.visibleFoldableHeadings(in: text, blockStateCache: cache),
+                OrgFolding.State().visibleFoldableHeadings(in: text, blockStateCache: OrgBlockParser.Cache()),
+                original
+            )
+        }
     }
 
     func testRepeatedInsertionsAndDeletionsKeepOutlineOffsetsCurrent() {
@@ -262,7 +290,7 @@ final class OrgFoldingTests: XCTestCase {
         state.collapse(heading)
         _ = state.refresh(in: text, blockStateCache: cache)
         let replacement = "* New"
-        let structural = OrgFolding.editChangesStructure(in: text, replacing: heading.headlineRange, with: replacement)
+        let structural = OrgBlockParser.editImpact(in: text, replacing: heading.headlineRange, with: replacement).structureChanged
         XCTAssertFalse(structural)
         state.prepareForEdit(replacing: heading.headlineRange, with: replacement, structureChanged: structural)
         text.replaceCharacters(in: heading.headlineRange, with: replacement)

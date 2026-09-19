@@ -1145,35 +1145,6 @@ enum OrgFolding {
         return NSRange(location: NSMaxRange(heading.headlineRange), length: 0)
     }
 
-    static func editChangesStructure(
-        in string: NSString,
-        replacing range: NSRange,
-        with replacement: String
-    ) -> Bool {
-        guard range.location <= string.length, NSMaxRange(range) <= string.length else {
-            return true
-        }
-        let removed = string.substring(with: range)
-        if removed.contains("\n") || removed.contains("\r")
-            || replacement.contains("\n") || replacement.contains("\r") {
-            return true
-        }
-
-        let lineRange = string.lineRange(for: range)
-        let oldLine = string.substring(with: lineRange)
-        let newLine = NSMutableString(string: oldLine)
-        newLine.replaceCharacters(
-            in: NSRange(
-                location: range.location - lineRange.location,
-                length: range.length
-            ),
-            with: replacement
-        )
-        let oldMarker = headingMarkerRange(inLine: oldLine)
-        let newMarker = headingMarkerRange(inLine: newLine as String)
-        return oldMarker != newMarker
-    }
-
     private static func heading(
         at index: Int,
         in outline: Outline,
@@ -1220,14 +1191,12 @@ enum OrgFolding {
                   in: string,
                   cache: blockStateCache
               ),
-              let markerRange = headingMarkerRange(
-                  inLine: string.substring(with: lineRange)
-              ) else {
+              let heading = OrgHeading(string.substring(with: lineRange)) else {
             return nil
         }
         return OutlineHeading(
             lineRange: lineRange,
-            level: markerRange.length,
+            level: heading.markerRange.length,
             hasLineBreak: [10, 13].contains(string.character(at: NSMaxRange(lineRange) - 1))
         )
     }
@@ -1247,20 +1216,6 @@ enum OrgFolding {
         )
     }
 
-    private static func headingMarkerRange(inLine line: String) -> NSRange? {
-        let nsLine = line as NSString
-        guard let match = headingExpression.firstMatch(
-            in: line,
-            range: NSRange(location: 0, length: nsLine.length)
-        ) else {
-            return nil
-        }
-        return match.range(at: 1)
-    }
-
-    private static let headingExpression = try! NSRegularExpression(
-        pattern: #"^(\*+)(?=[\t \r\n]|$)"#
-    )
     private static let startupExpression = try! NSRegularExpression(
         pattern: #"^[\t ]*#\+STARTUP:[\t ]*([^\r\n]*)"#,
         options: [.caseInsensitive]
