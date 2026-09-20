@@ -87,6 +87,11 @@ enum OrgTheme {
         return style
     }()
 
+    /// The shared drawing and layout width of bullets and native checkboxes.
+    static var listMarkerWidth: CGFloat {
+        ("[ ]" as NSString).size(withAttributes: [.font: sourceFont]).width
+    }
+
     static var textColor: UIColor { current.textColor }
 
     /// Give prose a little more air without adding space between Org paragraphs.

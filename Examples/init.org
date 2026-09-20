@@ -36,11 +36,27 @@ config.setFontSize(17);
 
 Features are enabled by default. Use config.setFeature with one of:
 prefixShortcuts, checkboxShortcut, autocapitalization, hideEmphasisMarkers,
-logDone, or dragToReorder.
+logDone, dragToReorder, or nativeCheckboxes.
+
+nativeCheckboxes renders list checkboxes with Apple SF Symbols and hides their
+list bullets while preserving nesting indentation. Set it to false
+to display the plain [ ], [X], and [-] markers instead. Tapping still toggles
+the checkbox, and files always keep their plain Org text.
 
 #+BEGIN_SRC js
 config.setFeature("dragToReorder", false);
 config.setFeature("logDone", true);
+config.setFeature("nativeCheckboxes", true);
+#+END_SRC
+
+* Checkbox style
+
+config.setCheckboxStyle accepts square-filled (the default), square,
+circle-filled, or circle. Filled styles fill the checked state; empty and
+partially checked boxes remain outlined. This only affects nativeCheckboxes.
+
+#+BEGIN_SRC js
+config.setCheckboxStyle("square-filled");
 #+END_SRC
 
 * Reloading

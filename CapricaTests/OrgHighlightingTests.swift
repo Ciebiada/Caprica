@@ -252,7 +252,7 @@ final class OrgHighlightingTests: XCTestCase {
     }
 
     func testNonHeadingsAreUnstyled() {
-        for line in ["Plain text\n", "  - A list item\n", "*bold-ish but no space\n", "\n"] {
+        for line in ["Plain text\n", "*bold-ish but no space\n", "\n"] {
             XCTAssertTrue(OrgHighlighter.styles(inLine: line).isEmpty, "styled: \(line.debugDescription)")
         }
     }
@@ -466,7 +466,7 @@ final class OrgHighlightingTests: XCTestCase {
         }
     }
 
-    func testOnlyCheckboxMarkerUsesMonospacedFont() throws {
+    func testCheckboxMarkerUsesMonospacedFont() throws {
         let cases = [
             ("- [ ] Open task\n", "[ ]"),
             ("  + [X] Done task\n", "[X]"),
@@ -484,9 +484,97 @@ final class OrgHighlightingTests: XCTestCase {
         }
     }
 
-    func testCheckboxLookalikesAreNotStyled() {
+    func testNativeCheckboxSymbolsAndPlainTextOptOut() throws {
+        for (marker, symbol) in [("[ ]", "square"), ("[X]", "checkmark.square.fill"),
+                                 ("[x]", "checkmark.square.fill"), ("[-]", "minus.square")] {
+            let line = "- \(marker) Task\n"
+            let style = try XCTUnwrap(OrgHighlighter.styles(inLine: line).first {
+                $0.attributes[.orgListMarkerSymbol] != nil
+            })
+            XCTAssertEqual(style.attributes[.orgListMarkerSymbol] as? String, symbol)
+            XCTAssertEqual(style.attributes[.foregroundColor] as? UIColor, .clear)
+            XCTAssertEqual((line as NSString).substring(with: style.range), marker)
+            var features = OrgFeatures.default
+            features.nativeCheckboxes = false
+            let plain = OrgHighlighter.styles(inLine: line, features: features)
+            XCTAssertFalse(plain.contains { $0.attributes[.orgListMarkerSymbol] != nil })
+            XCTAssertFalse(plain.contains { ($0.attributes[.foregroundColor] as? UIColor) == .clear })
+        }
+    }
+
+    func testNativeCheckboxHidesBulletButPreservesNestingIndentation() throws {
+        for (line, expectedRange) in [("- [ ] Task", NSRange(location: 0, length: 2)),
+                                      ("  + [X] Task", NSRange(location: 2, length: 2)),
+                                      ("    - [-] Task", NSRange(location: 4, length: 2))] {
+            let hiddenPrefix = try XCTUnwrap(OrgHighlighter.styles(inLine: line).first {
+                ($0.attributes[.font] as? UIFont) == OrgTheme.hiddenMarkerFont
+            })
+            XCTAssertEqual(hiddenPrefix.range, expectedRange)
+            XCTAssertEqual(hiddenPrefix.attributes[.foregroundColor] as? UIColor, .clear)
+        }
+        XCTAssertEqual(OrgHighlighter.styles(inLine: "- Ordinary list item").compactMap {
+            $0.attributes[.orgListMarkerSymbol] as? String
+        }, ["minus"])
+    }
+
+    func testListLabelsAlignAcrossBulletsAndCheckboxStyles() throws {
+        for indentation in ["", "  ", "    "] {
+            for checkboxStyle in OrgFeatures.CheckboxStyle.allCases {
+                var features = OrgFeatures.default
+                features.checkboxStyle = checkboxStyle
+                var positions: [CGFloat] = []
+                for prefix in ["- ", "+ ", "- [ ] ", "+ [X] ", "- [-] "] {
+                    let source = indentation + prefix + "Label"
+                    let text = NSMutableAttributedString(string: source, attributes: OrgTheme.bodyAttributes)
+                    for style in OrgHighlighter.styles(inLine: source, features: features) {
+                        text.addAttributes(style.attributes, range: style.range)
+                    }
+                    let storage = NSTextContentStorage()
+                    let manager = NSTextLayoutManager()
+                    storage.addTextLayoutManager(manager)
+                    manager.textContainer = NSTextContainer(size: CGSize(width: 500, height: 500))
+                    storage.textStorage?.setAttributedString(text)
+                    manager.ensureLayout(for: storage.documentRange)
+                    let fragment = try XCTUnwrap(manager.textLayoutFragment(for: storage.documentRange.location))
+                    let line = try XCTUnwrap(fragment.textLineFragments.first)
+                    positions.append(line.locationForCharacter(at: (source as NSString).range(of: "Label").location).x)
+                    XCTAssertEqual(text.string, source)
+                }
+                for position in positions.dropFirst() {
+                    XCTAssertEqual(position, positions[0], accuracy: 0.05)
+                }
+            }
+        }
+        XCTAssertNil(OrgEditing.listBulletRange(inLine: "* Heading"))
+    }
+
+    func testConfiguredCheckboxStylesRenderAllStates() throws {
+        let cases: [(OrgFeatures.CheckboxStyle, [String])] = [
+            (.squareFilled, ["square", "checkmark.square.fill", "minus.square"]),
+            (.square, ["square", "checkmark.square", "minus.square"]),
+            (.circleFilled, ["circle", "checkmark.circle.fill", "minus.circle"]),
+            (.circle, ["circle", "checkmark.circle", "minus.circle"])
+        ]
+        for (style, symbols) in cases {
+            var features = OrgFeatures.default
+            features.checkboxStyle = style
+            for (marker, symbol) in zip(["[ ]", "[X]", "[-]"], symbols) {
+                let rendered = try XCTUnwrap(OrgHighlighter.styles(inLine: "- \(marker) Task", features: features).first {
+                    $0.attributes[.orgListMarkerSymbol] != nil
+                })
+                XCTAssertEqual(rendered.attributes[.orgListMarkerSymbol] as? String, symbol)
+                XCTAssertNotNil(UIImage(systemName: symbol))
+            }
+        }
+    }
+
+    func testCheckboxLookalikesKeepTheirText() {
         for line in ["[ ] Not a list\n", "Text [X] inline\n", "- [X]touching text\n"] {
-            XCTAssertTrue(OrgHighlighter.styles(inLine: line).isEmpty)
+            let bracket = (line as NSString).range(of: "[").location
+            XCTAssertFalse(OrgHighlighter.styles(inLine: line).contains {
+                NSLocationInRange(bracket, $0.range)
+                    && ($0.attributes[.foregroundColor] as? UIColor) == .clear
+            })
         }
     }
 

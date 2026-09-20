@@ -5,7 +5,7 @@
 
 import Foundation
 
-/// The editing behaviours a document's `init.org` will be able to turn off.
+/// Editing and presentation settings configurable through `init.org`.
 ///
 /// Every feature is enabled by default and can be changed by init.org.
 nonisolated struct OrgFeatures: Equatable, Sendable {
@@ -30,6 +30,26 @@ nonisolated struct OrgFeatures: Equatable, Sendable {
 
     /// Long-press a line or heading to move it within the document.
     var dragToReorder = true
+
+    /// Render Org checkbox markers with native SF Symbols, preserving the source text.
+    var nativeCheckboxes = true
+
+    enum CheckboxStyle: String, CaseIterable, Sendable {
+        case squareFilled = "square-filled"
+        case square
+        case circleFilled = "circle-filled"
+        case circle
+
+        func symbol(for marker: String) -> String {
+            let shape = self == .circle || self == .circleFilled ? "circle" : "square"
+            if marker == "[ ]" { return shape }
+            if marker == "[-]" { return "minus.\(shape)" }
+            let filled = self == .squareFilled || self == .circleFilled
+            return "checkmark.\(shape)" + (filled ? ".fill" : "")
+        }
+    }
+
+    var checkboxStyle: CheckboxStyle = .squareFilled
 
     /// Everything on, as it is until a config says otherwise.
     static let `default` = OrgFeatures()

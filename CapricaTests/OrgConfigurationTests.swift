@@ -90,6 +90,24 @@ final class OrgConfigurationTests: XCTestCase {
         XCTAssertTrue(result.features.checkboxShortcut)
     }
 
+    func testNativeCheckboxesDefaultAndOptOut() throws {
+        XCTAssertTrue(try OrgConfiguration.evaluate("").features.nativeCheckboxes)
+        XCTAssertTrue(try OrgConfiguration.evaluate("#+BEGIN_SRC js\nconfig.setFeature('logDone', false);\n#+END_SRC").features.nativeCheckboxes)
+        XCTAssertFalse(try OrgConfiguration.evaluate("#+BEGIN_SRC js\nconfig.setFeature('nativeCheckboxes', false);\n#+END_SRC").features.nativeCheckboxes)
+    }
+
+    func testCheckboxStylesAndDefault() throws {
+        for style in OrgFeatures.CheckboxStyle.allCases {
+            let result = try OrgConfiguration.evaluate("#+BEGIN_SRC js\nconfig.setCheckboxStyle('\(style.rawValue)');\n#+END_SRC")
+            XCTAssertEqual(result.features.checkboxStyle, style)
+        }
+        XCTAssertEqual(try OrgConfiguration.evaluate("").features.checkboxStyle, .squareFilled)
+        XCTAssertEqual(try OrgConfiguration.evaluate("#+BEGIN_SRC js\nconfig.setFeature('logDone', false);\n#+END_SRC").features.checkboxStyle, .squareFilled)
+        for value in ["'invalid'", "true", "null", "1"] {
+            XCTAssertThrowsError(try OrgConfiguration.evaluate("#+BEGIN_SRC js\nconfig.setCheckboxStyle(\(value));\n#+END_SRC"))
+        }
+    }
+
     func testInvalidFeatureConfigurationIsRejected() {
         for source in [
             "config.setFeature('missing', false);",

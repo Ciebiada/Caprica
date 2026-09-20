@@ -6,6 +6,7 @@
 import UIKit
 
 extension NSAttributedString.Key {
+    static let orgListMarkerSymbol = NSAttributedString.Key("orgListMarkerSymbol")
     static let orgTaskHighlight = NSAttributedString.Key("orgTaskHighlight")
     static let orgSourceBlockBackground = NSAttributedString.Key("orgSourceBlockBackground")
 }
@@ -106,6 +107,30 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
             }
         }
         super.draw(at: point, in: context)
+        UIGraphicsPushContext(context)
+        for line in textLineFragments {
+            line.attributedString.enumerateAttribute(.orgListMarkerSymbol, in: line.characterRange) { value, range, _ in
+                guard let symbol = value as? String,
+                      let font = line.attributedString.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont,
+                      let image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(
+                        pointSize: font.pointSize * (symbol == "plus" || symbol == "minus" ? 0.7 : 1),
+                        weight: .regular
+                      ))?.withTintColor(OrgTheme.textColor, renderingMode: .alwaysOriginal) else { return }
+                let start = line.locationForCharacter(at: range.location).x
+                // Both kinds of marker occupy the same cell, including the
+                // extra advance reserved by a regular bullet's kerning.
+                let width = OrgTheme.listMarkerWidth
+                let bounds = line.typographicBounds
+                // Optically align the symbol with the label rather than the line box.
+                let markerVerticalOffset: CGFloat = -0.5
+                image.draw(in: CGRect(
+                    x: point.x + bounds.minX + start + (width - image.size.width) / 2,
+                    y: point.y + bounds.midY - image.size.height / 2 + markerVerticalOffset,
+                    width: image.size.width, height: image.size.height
+                ))
+            }
+        }
+        UIGraphicsPopContext()
         if let foldMarker, let rect = foldMarkerRect {
             context.saveGState()
             UIGraphicsPushContext(context)
@@ -279,9 +304,38 @@ enum OrgHighlighter {
         let headingMatch = OrgHeading(line)
         let headingMarkerRange = headingMatch?.markerRange
         var styles = headingStyles(match: headingMatch, inLine: line, todoKeywords: todoKeywords)
+        let bulletRange = OrgEditing.listBulletRange(inLine: line)
         if let markerRange = OrgEditing.checkboxMarkerRange(inLine: line) {
+            var attributes: [NSAttributedString.Key: Any] = [.font: OrgTheme.sourceFont]
+            if features.nativeCheckboxes {
+                let state = nsLine.substring(with: markerRange)
+                attributes[.orgListMarkerSymbol] = features.checkboxStyle.symbol(for: state)
+                attributes[.foregroundColor] = UIColor.clear
+            }
+            styles.append(Style(range: markerRange, attributes: attributes))
+            if features.nativeCheckboxes, let bulletRange {
+                // Collapse the bullet and its spacing, preserving the source text.
+                styles.append(Style(
+                    range: NSRange(location: bulletRange.location, length: markerRange.location - bulletRange.location),
+                    attributes: [.font: OrgTheme.hiddenMarkerFont, .foregroundColor: UIColor.clear]
+                ))
+            }
+        } else if let bulletRange {
+            let bullet = nsLine.substring(with: bulletRange)
+            let font = OrgTheme.sourceFont
+            let bulletWidth = (bullet as NSString).size(withAttributes: [.font: font]).width
+            styles.append(Style(range: bulletRange, attributes: [
+                .font: font,
+                .foregroundColor: UIColor.clear,
+                .kern: OrgTheme.listMarkerWidth - bulletWidth,
+                .orgListMarkerSymbol: bullet == "+" ? "plus" : "minus"
+            ]))
+        }
+        if let bulletRange, bulletRange.location > 0 {
+            // Wider monospaced spaces give each nesting level more room while
+            // retaining the document's original indentation and Dynamic Type scale.
             styles.append(Style(
-                range: markerRange,
+                range: NSRange(location: 0, length: bulletRange.location),
                 attributes: [.font: OrgTheme.sourceFont]
             ))
         }

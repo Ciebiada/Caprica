@@ -73,6 +73,12 @@ enum OrgEditing {
             && prefixEndingAtCaret(in: text, caret: selectedRange.location) != nil
     }
 
+    /// The list bullet itself, excluding indentation and following whitespace.
+    static func listBulletRange(inLine line: String) -> NSRange? {
+        guard let prefix = prefix(in: line), prefix.isList else { return nil }
+        return NSRange(location: prefix.indentation.utf16.count, length: 1)
+    }
+
     /// The three-character checkbox marker on a line, excluding its bullet and
     /// surrounding whitespace. Kept here so rendering and tap handling agree with
     /// the syntax used by the editor's mechanical list edits.

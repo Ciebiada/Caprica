@@ -63,13 +63,15 @@ nonisolated struct OrgConfiguration: Equatable, Sendable {
             let theme = "caprica";
             let appearance = "system";
             let fontSize = null;
+            let checkboxStyle = "square-filled";
             const features = {
                 prefixShortcuts: true,
                 checkboxShortcut: true,
                 autocapitalization: true,
                 hideEmphasisMarkers: true,
                 logDone: true,
-                dragToReorder: true
+                dragToReorder: true,
+                nativeCheckboxes: true
             };
             globalThis.config = Object.freeze({
                 loadTheme: function (name) {
@@ -87,6 +89,11 @@ nonisolated struct OrgConfiguration: Equatable, Sendable {
                         throw new Error("Font size must be a positive number");
                     fontSize = points;
                 },
+                setCheckboxStyle: function (value) {
+                    if (!["square-filled", "square", "circle-filled", "circle"].includes(value))
+                        throw new Error("Unsupported checkbox style: " + value);
+                    checkboxStyle = value;
+                },
                 setFeature: function (name, enabled) {
                     if (typeof name !== "string"
                         || !Object.prototype.hasOwnProperty.call(features, name)
@@ -98,7 +105,7 @@ nonisolated struct OrgConfiguration: Equatable, Sendable {
             return () => [theme, appearance, fontSize,
                 features.prefixShortcuts, features.checkboxShortcut,
                 features.autocapitalization, features.hideEmphasisMarkers,
-                features.logDone, features.dragToReorder];
+                features.logDone, features.dragToReorder, features.nativeCheckboxes, checkboxStyle];
         })()
         """#)
         context.evaluateScript(script, withSourceURL: URL(string: "caprica:///init.org"))
@@ -107,7 +114,9 @@ nonisolated struct OrgConfiguration: Equatable, Sendable {
             throw ConfigurationError(message: "init.org, line \(line): \(exception.toString() ?? "JavaScript error")")
         }
         guard let values = readSettings?.call(withArguments: [])?.toArray(),
-              values.count == 9,
+              values.count == 11,
+              let checkboxStyleName = values[10] as? String,
+              let checkboxStyle = OrgFeatures.CheckboxStyle(rawValue: checkboxStyleName),
               let themeName = values[0] as? String,
               let appearanceName = values[1] as? String,
               let theme = Theme(rawValue: themeName),
@@ -127,7 +136,9 @@ nonisolated struct OrgConfiguration: Equatable, Sendable {
             autocapitalization: try bool(at: 5),
             hideEmphasisMarkers: try bool(at: 6),
             logDone: try bool(at: 7),
-            dragToReorder: try bool(at: 8)
+            dragToReorder: try bool(at: 8),
+            nativeCheckboxes: try bool(at: 9),
+            checkboxStyle: checkboxStyle
         )
         return Self(theme: theme, appearance: appearance, fontSize: fontSize, features: features)
     }

@@ -43,7 +43,9 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         didSet {
             guard features != oldValue else { return }
             updateAutocapitalization()
-            if features.hideEmphasisMarkers != oldValue.hideEmphasisMarkers {
+            if features.hideEmphasisMarkers != oldValue.hideEmphasisMarkers
+                || features.nativeCheckboxes != oldValue.nativeCheckboxes
+                || features.checkboxStyle != oldValue.checkboxStyle {
                 invalidateHighlighting()
                 textView.setNeedsLayout()
             }
@@ -542,11 +544,15 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             toggleFold(heading)
         } else if let markerRange = checkboxMarkerRange(at: point) {
             pendingShortcut = nil
-            apply(OrgEditing.checkboxToggleEdit(
+            let edit = OrgEditing.checkboxToggleEdit(
                 in: textView.textStorage.mutableString,
                 markerRange: markerRange,
                 selectedRange: textView.selectedRange
-            ))
+            )
+            apply(edit)
+            if edit.replacement == "X" {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
         }
     }
 
