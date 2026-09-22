@@ -28,9 +28,11 @@ enum OrgTheme {
 
     static var bodyFont: UIFont { font() }
 
-    /// Source blocks use the body text's Dynamic Type size, but keep the fixed-width
-    /// face Org uses to distinguish code from prose.
+    /// Shared fixed-width face for inline code and list markers.
     static var sourceFont: UIFont { font(monospaced: true) }
+
+    /// Source blocks stay one point smaller than body text, including Dynamic Type.
+    static var sourceBlockFont: UIFont { font(monospaced: true, sizeAdjustment: -1) }
 
     static var boldFont: UIFont { font(with: .traitBold) }
     static var italicFont: UIFont { font(with: .traitItalic) }
@@ -41,11 +43,12 @@ enum OrgTheme {
 
     private static func font(
         with traits: UIFontDescriptor.SymbolicTraits = [],
-        monospaced: Bool = false
+        monospaced: Bool = false,
+        sizeAdjustment: CGFloat = 0
     ) -> UIFont {
         let category = UITraitCollection.current.preferredContentSizeCategory.rawValue
         let configuredSize = AppConfiguration.shared.current.fontSize
-        let key = "\(category)-\(traits.rawValue)-\(monospaced)-\(String(describing: configuredSize))"
+        let key = "\(category)-\(traits.rawValue)-\(monospaced)-\(String(describing: configuredSize))-\(sizeAdjustment)"
         if let font = fonts[key] { return font }
 
         let base: UIFont
@@ -57,7 +60,7 @@ enum OrgTheme {
         }
         if monospaced {
             let weight: UIFont.Weight = traits.contains(.traitBold) ? .bold : .regular
-            let font = UIFont.monospacedSystemFont(ofSize: base.pointSize, weight: weight)
+            let font = UIFont.monospacedSystemFont(ofSize: max(1, base.pointSize + sizeAdjustment), weight: weight)
             fonts[key] = font
             return font
         }
@@ -135,6 +138,13 @@ enum OrgTheme {
     static var inactiveDateHighlightColor: UIColor { dynamicColor(light: 0xE5E5E5, dark: 0x333333) }
     static var inactiveTimeColor: UIColor { dynamicColor(light: 0xF2F2F2, dark: 0x0D0D0D) }
     static var inactiveTimeHighlightColor: UIColor { dynamicColor(light: 0x7F7F7F, dark: 0x7F7F7F) }
+    /// Force text presentation rather than emoji, including the label separator.
+    static var targetMarker: NSAttributedString {
+        NSAttributedString(string: "↪\u{FE0E} ", attributes: [
+            .font: bodyFont, .foregroundColor: doneColor
+        ])
+    }
+
     static let taskHighlightHorizontalPadding: CGFloat = 5
     static var taskKeywordFont: UIFont {
         .systemFont(ofSize: bodyFont.pointSize, weight: .semibold)

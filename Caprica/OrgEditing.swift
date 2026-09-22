@@ -80,9 +80,11 @@ enum OrgEditing {
     }
 
     /// The three-character checkbox marker on a line, excluding its bullet and
-    /// surrounding whitespace. Kept here so rendering and tap handling agree with
-    /// the syntax used by the editor's mechanical list edits.
-    static func checkboxMarkerRange(inLine line: String) -> NSRange? {
+    /// surrounding whitespace by default. Interaction can include trailing spacing
+    /// so the hit target and caret boundary end where the item's text begins.
+    static func checkboxMarkerRange(
+        inLine line: String, includingTrailingWhitespace: Bool = false
+    ) -> NSRange? {
         let contentEnd = line.firstIndex { $0 == "\r" || $0 == "\n" } ?? line.endIndex
         let lineContent = String(line[..<contentEnd])
         guard let prefix = prefix(in: lineContent),
@@ -90,10 +92,9 @@ enum OrgEditing {
               let bracket = prefix.matchedText.firstIndex(of: "[") else {
             return nil
         }
-        return NSRange(
-            location: prefix.matchedText[..<bracket].utf16.count,
-            length: 3
-        )
+        let start = prefix.matchedText[..<bracket].utf16.count
+        return NSRange(location: start, length: includingTrailingWhitespace
+            ? prefix.matchedText.utf16.count - start : 3)
     }
 
     /// Finds the checkbox marker containing a UTF-16 document offset.

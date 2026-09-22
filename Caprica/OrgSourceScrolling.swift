@@ -65,7 +65,7 @@ final class OrgSourceScrolling {
     }
 
     func maximumOffset(for block: NSRange, in string: NSString, viewportWidth: CGFloat) -> CGFloat {
-        let font = OrgTheme.sourceFont
+        let font = OrgTheme.sourceBlockFont
         if measuredFont != font {
             measuredFont = font
             widths.removeAll()

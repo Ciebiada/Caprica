@@ -436,8 +436,8 @@ final class FileViewController: UIViewController, UITextViewDelegate,
     }
 
     /// Every caret move lands here, including hardware-keyboard navigation and the
-    /// ones `apply(_:)` makes. Keep it out of invisible folds and keep the keyboard's
-    /// shift state honest.
+    /// ones `apply(_:)` makes. Keep it out of invisible folds and native checkbox
+    /// syntax, and keep the keyboard's shift state honest.
     func textViewDidChangeSelection(_ textView: UITextView) {
         if let anchor = expandedSectionAnchor, anchor.selection != textView.selectedRange {
             releaseExpandedSectionAnchor()
@@ -451,6 +451,24 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             textView.selectedRange = adjustedSelection
             return
         }
+        let selection = textView.selectedRange
+        let string = textView.textStorage.mutableString
+        if features.nativeCheckboxes, selection.length == 0, selection.location < string.length {
+            let lineRange = string.lineRange(for: selection)
+            let line = string.substring(with: lineRange)
+            if let marker = OrgEditing.checkboxMarkerRange(inLine: line, includingTrailingWhitespace: true),
+               let bullet = OrgEditing.listBulletRange(inLine: line),
+               case .ordinary = OrgBlockParser.paragraph(
+                   for: lineRange, in: string, cache: blockStateCache
+               ) {
+                let contentStart = lineRange.location + NSMaxRange(marker)
+                if selection.location >= lineRange.location + bullet.location,
+                   selection.location < contentStart {
+                    textView.selectedRange = NSRange(location: contentStart, length: 0)
+                    return
+                }
+            }
+        }
         updateMarkerVisibility()
         updateFoldButtonState()
     }
@@ -463,6 +481,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         let point = touch.location(in: textView)
         if gestureRecognizer === markerTapGestureRecognizer {
             return foldMarkerHeading(at: point) != nil || checkboxMarkerRange(at: point) != nil
+                || link(at: point) != nil
         }
         return true
     }
@@ -542,6 +561,8 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         if let heading = foldMarkerHeading(at: point) {
             pendingShortcut = nil
             toggleFold(heading)
+        } else if let link = link(at: point) {
+            followLink(link.destination)
         } else if let markerRange = checkboxMarkerRange(at: point) {
             pendingShortcut = nil
             let edit = OrgEditing.checkboxToggleEdit(
@@ -740,7 +761,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         return heading
     }
 
-    /// Maps a visible marker's rendered rectangle back to its plain-text range. The
+    /// Maps a marker and its trailing spacing back to its plain-text range. The
     /// closest character alone is not enough: TextKit also returns one for taps in
     /// the empty space after a short line.
     private func checkboxMarkerRange(at point: CGPoint) -> NSRange? {
@@ -748,18 +769,49 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         let offset = textView.offset(from: textView.beginningOfDocument, to: position)
         let string = textView.textStorage.mutableString
 
-        for candidate in [offset, offset - 1] where candidate >= 0 {
-            guard let markerRange = OrgEditing.checkboxMarkerRange(
-                in: string,
-                containing: candidate
-            ), let textRange = textRange(for: markerRange) else {
-                continue
-            }
-            if textView.firstRect(for: textRange).contains(point) {
-                return markerRange
+        let lineRange = string.lineRange(for: NSRange(location: offset, length: 0))
+        guard let marker = OrgEditing.checkboxMarkerRange(
+            inLine: string.substring(with: lineRange), includingTrailingWhitespace: true
+        ) else { return nil }
+        let hitRange = NSRange(location: lineRange.location + marker.location, length: marker.length)
+        guard let textRange = textRange(for: hitRange),
+              textView.firstRect(for: textRange).contains(point) else { return nil }
+        return NSRange(location: hitRange.location, length: 3)
+    }
+
+    private func link(at point: CGPoint) -> OrgLinks.Link? {
+        guard let position = textView.closestPosition(to: point) else { return nil }
+        let offset = textView.offset(from: textView.beginningOfDocument, to: position)
+        let string = textView.textStorage.mutableString
+        let paragraph = string.lineRange(for: NSRange(location: offset, length: 0))
+        guard !foldState.isHidden(offset),
+              OrgLinks.supportsLinks(in: paragraph, text: string, cache: blockStateCache) else { return nil }
+        for link in OrgLinks.links(in: string.substring(with: paragraph)) {
+            let range = NSRange(location: paragraph.location + link.range.location, length: link.range.length)
+            guard let textRange = textRange(for: range) else { continue }
+            // Check every visual line of a wrapped label, excluding trailing whitespace.
+            if textView.selectionRects(for: textRange).contains(where: { $0.rect.contains(point) }) {
+                return link
             }
         }
         return nil
+    }
+
+    @discardableResult
+    internal func followLink(_ name: String) -> Bool {
+        let string = textView.textStorage.mutableString
+        guard let location = OrgLinks.destination(for: name, in: string, cache: blockStateCache) else {
+            return false
+        }
+        pendingShortcut = nil
+        releaseExpandedSectionAnchor()
+        let selection = NSRange(location: location, length: 0)
+        foldState.revealLinkDestination(at: location, in: string, blockStateCache: blockStateCache)
+        refreshFoldingAfterTextChange()
+        textView.selectedRange = selection
+        textView.becomeFirstResponder()
+        textView.scrollRangeToVisible(selection)
+        return true
     }
 
     private func refreshFoldingAfterTextChange() {
@@ -1164,11 +1216,6 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             )
             let validRange = NSIntersectionRange(paragraphRange, documentRange)
             if validRange.length > 0,
-               string.rangeOfCharacter(
-                    from: CharacterSet(charactersIn: "*/_+=~#"),
-                    options: [],
-                    range: validRange
-               ).location != NSNotFound,
                !paragraphRanges.contains(where: { NSEqualRanges($0, validRange) }) {
                 paragraphRanges.append(validRange)
             }

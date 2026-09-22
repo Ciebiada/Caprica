@@ -6,6 +6,8 @@
 import UIKit
 
 extension NSAttributedString.Key {
+    static let orgTargetSymbol = NSAttributedString.Key("orgTargetSymbol")
+    static let orgHighlightIncludesLeadingKern = NSAttributedString.Key("orgHighlightIncludesLeadingKern")
     static let orgListMarkerSymbol = NSAttributedString.Key("orgListMarkerSymbol")
     static let orgTaskHighlight = NSAttributedString.Key("orgTaskHighlight")
     static let orgSourceBlockBackground = NSAttributedString.Key("orgSourceBlockBackground")
@@ -98,7 +100,12 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
                 in: line.characterRange
             ) { value, range, _ in
                 guard let color = value as? UIColor else { return }
-                let rect = Self.highlightRect(for: range, in: line)
+                let includesLeadingKern = attributedString.attribute(
+                    .orgHighlightIncludesLeadingKern, at: range.location, effectiveRange: nil
+                ) as? Bool == true
+                let rect = Self.highlightRect(
+                    for: range, in: line, includesLeadingKern: includesLeadingKern
+                )
                     .offsetBy(dx: point.x, dy: point.y)
                 context.saveGState()
                 context.setFillColor(color.cgColor)
@@ -130,6 +137,34 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
                 ))
             }
         }
+        for line in textLineFragments {
+            line.attributedString.enumerateAttribute(.orgTargetSymbol, in: line.characterRange) { value, range, _ in
+                guard value != nil else { return }
+                let marker = OrgTheme.targetMarker
+                let start: CGFloat
+                if value as? String == "inline" {
+                    let kern = (line.attributedString.attribute(
+                        .kern, at: range.location, effectiveRange: nil
+                    ) as? NSNumber)?.doubleValue ?? 0
+                    // TextKit splits extra kerning across the insertion point.
+                    // Back up by half to reach the preceding glyph's visual edge,
+                    // then leave the chip's normal padding before the icon.
+                    start = line.locationForCharacter(at: NSMaxRange(range)).x
+                        - kern / 2 + OrgTheme.taskHighlightHorizontalPadding
+                } else {
+                    let precedingKern = range.location > line.characterRange.location
+                        ? (line.attributedString.attribute(
+                            .kern, at: range.location - 1, effectiveRange: nil
+                        ) as? NSNumber)?.doubleValue ?? 0
+                        : 0
+                    start = line.locationForCharacter(at: range.location).x + precedingKern / 2
+                }
+                marker.draw(at: CGPoint(
+                    x: point.x + line.typographicBounds.minX + start,
+                    y: point.y + line.typographicBounds.midY - marker.size().height / 2
+                ))
+            }
+        }
         UIGraphicsPopContext()
         if let foldMarker, let rect = foldMarkerRect {
             context.saveGState()
@@ -140,7 +175,10 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
         }
     }
 
-    static func highlightRect(for range: NSRange, in line: NSTextLineFragment) -> CGRect {
+    static func highlightRect(
+        for range: NSRange, in line: NSTextLineFragment,
+        includesLeadingKern: Bool = false
+    ) -> CGRect {
         func kern(at location: Int) -> CGFloat {
             guard NSLocationInRange(location, line.characterRange) else { return 0 }
             return (line.attributedString.attribute(
@@ -150,7 +188,11 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
 
         // TextKit puts the insertion position halfway through the preceding
         // character's extra kerning. Recover the glyph edges before adding padding.
-        let start = line.locationForCharacter(at: range.location).x + kern(at: range.location - 1) / 2
+        let leadingKern = kern(at: range.location - 1)
+        let start = line.locationForCharacter(at: range.location).x
+            + (includesLeadingKern
+                ? -leadingKern / 2 + OrgTheme.taskHighlightHorizontalPadding
+                : leadingKern / 2)
         let end = line.locationForCharacter(at: NSMaxRange(range)).x - kern(at: NSMaxRange(range) - 1) / 2
         let bounds = line.typographicBounds
         return CGRect(
@@ -276,6 +318,10 @@ enum OrgHighlighter {
                 selectedRange: selectedRange,
                 headingMarkerRange: nil
             ))
+            styles.append(contentsOf: linkStyles(
+                inLine: line, paragraphLocation: range.location, paragraph: .quoteBody,
+                features: features, selectedRange: selectedRange
+            ))
             return styles
         }
     }
@@ -346,10 +392,101 @@ enum OrgHighlighter {
             selectedRange: selectedRange,
             headingMarkerRange: headingMarkerRange
         ))
+        styles.append(contentsOf: linkStyles(
+            inLine: line, paragraphLocation: paragraphLocation,
+            features: features, selectedRange: selectedRange
+        ))
         styles.append(contentsOf: planningStyles(
             inLine: line, paragraphLocation: paragraphLocation,
             features: features, selectedRange: selectedRange
         ))
+        return styles
+    }
+
+    private static func linkStyles(
+        inLine line: String, paragraphLocation: Int,
+        paragraph: OrgBlockParser.Paragraph = .ordinary,
+        features: OrgFeatures, selectedRange: NSRange?
+    ) -> [Style] {
+        guard OrgLinks.supportsLinks(inLine: line, paragraph: paragraph) else { return [] }
+        var styles: [Style] = []
+        for link in OrgLinks.links(in: line) {
+            styles.append(Style(range: link.range, attributes: [
+                .underlineStyle: NSUnderlineStyle.single.rawValue
+            ]))
+            let markers = hiddenMarkerStyles(
+                opening: NSRange(location: link.range.location, length: link.labelRange.location - link.range.location),
+                closing: NSRange(location: NSMaxRange(link.labelRange), length: NSMaxRange(link.range) - NSMaxRange(link.labelRange)),
+                markupRange: link.range, paragraphLocation: paragraphLocation,
+                features: features, selectedRange: selectedRange
+            )
+            for marker in markers {
+                var attributes = marker.attributes
+                attributes[.underlineStyle] = 0
+                styles.append(Style(range: marker.range, attributes: attributes))
+            }
+        }
+        for target in OrgLinks.targets(in: line) {
+            let markers = hiddenMarkerStyles(
+                opening: NSRange(location: target.range.location, length: 2),
+                closing: NSRange(location: NSMaxRange(target.nameRange), length: 2),
+                markupRange: target.range, paragraphLocation: paragraphLocation,
+                features: features, selectedRange: selectedRange
+            )
+            styles.append(contentsOf: markers)
+            styles.append(Style(range: target.nameRange, attributes: [
+                .foregroundColor: OrgTheme.doneColor
+            ]))
+            styles.append(Style(
+                range: NSRange(location: NSMaxRange(target.nameRange) - 1, length: 1),
+                attributes: [.kern: OrgTheme.taskHighlightHorizontalPadding]
+            ))
+            // Reserve the chip's left padding after the preceding character,
+            // just like TODO chips, so the background cannot consume its space.
+            if target.range.location > 0 {
+                styles.append(Style(range: NSRange(location: target.range.location - 1, length: 1),
+                                    attributes: [.kern: OrgTheme.taskHighlightHorizontalPadding]))
+            }
+            let font = OrgTheme.bodyFont
+            let width = OrgTheme.targetMarker.size().width
+            if markers.isEmpty {
+                // Keep the Org delimiters outside the chip and reserve an inline
+                // cell for the chip's padding and icon before the target name.
+                styles.append(Style(range: target.nameRange, attributes: [
+                    .orgTaskHighlight: OrgTheme.doneHighlightColor,
+                    .orgHighlightIncludesLeadingKern: true
+                ]))
+                styles.append(Style(
+                    range: NSRange(location: target.nameRange.location - 1, length: 1),
+                    attributes: [
+                        .font: font,
+                        .orgTargetSymbol: "inline",
+                        .kern: width + OrgTheme.taskHighlightHorizontalPadding
+                    ]
+                ))
+            } else {
+                // Hidden delimiters collapse into the icon's ordinary glyph cell.
+                styles.append(Style(range: NSRange(
+                    location: target.range.location,
+                    length: NSMaxRange(target.nameRange) - target.range.location
+                ), attributes: [.orgTaskHighlight: OrgTheme.doneHighlightColor]))
+                styles.append(Style(
+                    range: NSRange(location: target.nameRange.location - 1, length: 1),
+                    attributes: [.kern: 0]
+                ))
+                // A normal glyph cell avoids unstable caret geometry from putting
+                // a large kern on the nearly zero-sized hidden-marker font.
+                let glyphWidth = ("<" as NSString).size(withAttributes: [.font: font]).width
+                styles.append(Style(
+                    range: NSRange(location: target.range.location, length: 1),
+                    attributes: [
+                        .font: font,
+                        .orgTargetSymbol: "replacement",
+                        .kern: width - glyphWidth
+                    ]
+                ))
+            }
+        }
         return styles
     }
 
@@ -581,19 +718,11 @@ enum OrgHighlighter {
             }
             styles.append(Style(range: markupRange, attributes: attributes))
 
-            if features.hideEmphasisMarkers,
-               !selection(
-                    selectedRange,
-                    touches: markupRange,
-                    paragraphLocation: paragraphLocation
-               ) {
-                let hiddenAttributes: [NSAttributedString.Key: Any] = [
-                    .font: OrgTheme.hiddenMarkerFont,
-                    .foregroundColor: UIColor.clear
-                ]
-                styles.append(Style(range: openingMarkerRange, attributes: hiddenAttributes))
-                styles.append(Style(range: closingMarkerRange, attributes: hiddenAttributes))
-            }
+            styles.append(contentsOf: hiddenMarkerStyles(
+                opening: openingMarkerRange, closing: closingMarkerRange,
+                markupRange: markupRange, paragraphLocation: paragraphLocation,
+                features: features, selectedRange: selectedRange
+            ))
 
             guard emphasis != .verbatim, emphasis != .code else { return }
             appendEmphasisStyles(
@@ -627,6 +756,19 @@ enum OrgHighlighter {
             return OrgTheme.boldItalicFont
         }
         return isBold ? OrgTheme.boldFont : OrgTheme.italicFont
+    }
+
+    private static func hiddenMarkerStyles(
+        opening: NSRange, closing: NSRange, markupRange: NSRange,
+        paragraphLocation: Int, features: OrgFeatures, selectedRange: NSRange?
+    ) -> [Style] {
+        guard features.hideEmphasisMarkers,
+              !selection(selectedRange, touches: markupRange, paragraphLocation: paragraphLocation)
+        else { return [] }
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: OrgTheme.hiddenMarkerFont, .foregroundColor: UIColor.clear
+        ]
+        return [Style(range: opening, attributes: attributes), Style(range: closing, attributes: attributes)]
     }
 
     private static func selection(
@@ -694,7 +836,7 @@ enum OrgHighlighter {
         return [Style(
             range: NSRange(location: 0, length: (line as NSString).length),
             attributes: [
-                .font: OrgTheme.sourceFont,
+                .font: OrgTheme.sourceBlockFont,
                 .foregroundColor: OrgTheme.sourceBlockTextColor,
                 .orgSourceBlockBackground: OrgTheme.sourceBlockBackgroundColor,
                 .paragraphStyle: OrgTheme.bodyParagraphStyle

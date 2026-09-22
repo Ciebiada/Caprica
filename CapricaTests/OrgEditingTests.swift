@@ -4,6 +4,50 @@ import UIKit
 
 @MainActor
 final class OrgEditingTests: XCTestCase {
+    func testTargetRenderingRefreshesAfterTrailingSpaceAndBackspace() async throws {
+        let url = try makeTemporaryFile(contents: "<<link>>")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let textView = controller.textView
+        let loaded = await eventually { textView.text == "<<link>>" && textView.isEditable }
+        XCTAssertTrue(loaded)
+        XCTAssertTrue(textView.becomeFirstResponder())
+        textView.selectedRange = NSRange(location: 8, length: 0)
+        func hasHiddenMarkers() -> Bool? {
+            textView.layoutIfNeeded()
+            guard let fragment = try? self.textFragment(in: textView, at: 0),
+                  let line = fragment.textLineFragments.first else { return nil }
+            return line.attributedString.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor == .clear
+        }
+        let revealedAtCaret = await eventually { hasHiddenMarkers() == false }
+        XCTAssertTrue(revealedAtCaret)
+        textView.insertText(" ")
+        XCTAssertEqual(textView.text, "<<link>> ")
+        let hiddenAfterSpace = await eventually { hasHiddenMarkers() == true }
+        XCTAssertTrue(hiddenAfterSpace, "Typing a space must hide the markers without another edit")
+        textView.deleteBackward()
+        XCTAssertEqual(textView.text, "<<link>>")
+        let revealedAfterBackspace = await eventually { hasHiddenMarkers() == false }
+        XCTAssertTrue(revealedAfterBackspace)
+    }
+
+    func testFollowingLinkMovesCaretWithoutEditingDocument() throws {
+        let source = "[[Link][Go]]\n** Link\nprose <<Link>>\n"
+        let (controller, textView, _) = try makeEditor(initialText: source)
+        XCTAssertTrue(controller.followLink("Link"))
+        XCTAssertEqual(textView.selectedRange, NSRange(location: (source as NSString).range(of: "<<Link>>").location, length: 0))
+        XCTAssertEqual(textView.text, source)
+        let selection = textView.selectedRange
+        XCTAssertFalse(controller.followLink("missing"))
+        XCTAssertEqual(textView.selectedRange, selection)
+    }
+
     func testTodoCyclePreservesCaretAndUsesDeclaredOrder() throws {
         let cases: [(String, String)] = [
             ("* |", "* TODO |"),

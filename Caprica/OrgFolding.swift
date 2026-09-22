@@ -651,6 +651,34 @@ enum OrgFolding {
             clearVisibility(in: collapse.heading)
         }
 
+        /// Navigation exposes only the path to the destination. Unlike an edit,
+        /// it must not expand the destination headline or unrelated descendants.
+        func revealLinkDestination(
+            at location: Int,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) {
+            _ = refresh(in: string, blockStateCache: blockStateCache)
+            guard isHidden(location),
+                  let owner = heading(containing: location, in: string, blockStateCache: blockStateCache)
+            else { return }
+            hiddenRangesNeedRefresh = true
+            revealAncestors(
+                of: owner, in: string,
+                outline: outline(in: string, blockStateCache: blockStateCache),
+                blockStateCache: blockStateCache
+            )
+            if NSLocationInRange(location, owner.lineRange) {
+                // The headline was hidden by an ancestor. Keep its body hidden.
+                collapse(owner)
+            } else {
+                collapsedLocations.remove(owner.lineRange.location)
+                sectionCollapsedLocations.remove(owner.lineRange.location)
+                childrenLocations.remove(owner.lineRange.location)
+                concealedRanges.removeAll { NSLocationInRange(location, $0) }
+            }
+        }
+
         private func collapsedSelection(
             containing selectedRange: NSRange,
             in string: NSString,
