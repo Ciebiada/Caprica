@@ -138,6 +138,7 @@ enum OrgTheme {
     static var inactiveDateHighlightColor: UIColor { dynamicColor(light: 0xE5E5E5, dark: 0x333333) }
     static var inactiveTimeColor: UIColor { dynamicColor(light: 0xF2F2F2, dark: 0x0D0D0D) }
     static var inactiveTimeHighlightColor: UIColor { dynamicColor(light: 0x7F7F7F, dark: 0x7F7F7F) }
+    static var searchHighlightColor: UIColor { UIColor.systemYellow.withAlphaComponent(0.4) }
     /// Force text presentation rather than emoji, including the label separator.
     static var targetMarker: NSAttributedString {
         NSAttributedString(string: "↪\u{FE0E} ", attributes: [

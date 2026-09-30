@@ -208,8 +208,14 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         return textView
     }()
 
-    init(file: FolderFileStore.FileItem) {
+    private var pendingSearchQuery: String?
+    private var hasAppeared = false
+    private var searchHighlightRange: NSRange?
+    private var pendingSearchScroll: NSRange?
+
+    init(file: FolderFileStore.FileItem, searchQuery: String? = nil) {
         self.file = file
+        pendingSearchQuery = searchQuery
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -312,6 +318,12 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         textView.setNeedsLayout()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        hasAppeared = true
+        scrollToSearchMatch()
+    }
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         if isMovingFromParent || navigationController?.isBeingDismissed == true {
@@ -380,6 +392,8 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         if document.loadedText.isEmpty, view.window != nil {
             textView.becomeFirstResponder()
         }
+        prepareSearchMatch()
+        scrollToSearchMatch()
         setNeedsUpdateContentUnavailableConfiguration()
     }
 
@@ -390,6 +404,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
+        clearSearchHighlight()
         keyboardToolbar.isHidden = false
         // Use the scroll inset for caret clearance throughout the document;
         // text-container padding would add extra space only after the last line.
@@ -701,14 +716,49 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             return false
         }
         pendingShortcut = nil
-        releaseExpandedSectionAnchor()
+        reveal(location)
         let selection = NSRange(location: location, length: 0)
-        foldState.revealLinkDestination(at: location, in: string, blockStateCache: blockStateCache)
-        refreshFoldingAfterTextChange()
         textView.selectedRange = selection
         textView.becomeFirstResponder()
         textView.scrollRangeToVisible(selection)
         return true
+    }
+
+    /// Unfolds whatever hides the first match of the query the file was opened from
+    /// and marks it, before the text is first laid out so the highlight is there as
+    /// soon as the file is. Searches the loaded text, which may differ from what the
+    /// list searched. The highlight is soft, like Notes: no caret and no keyboard,
+    /// and it goes away as soon as the user taps into the text.
+    private func prepareSearchMatch() {
+        guard let query = pendingSearchQuery else { return }
+        pendingSearchQuery = nil
+        guard let range = FileSearch.firstMatch(of: query, in: textView.text) else { return }
+        reveal(range.location)
+        searchHighlightRange = range
+        pendingSearchScroll = range
+    }
+
+    /// Unfolds whatever hides `location`.
+    private func reveal(_ location: Int) {
+        releaseExpandedSectionAnchor()
+        foldState.revealLinkDestination(
+            at: location, in: textView.textStorage.mutableString, blockStateCache: blockStateCache
+        )
+        refreshFoldingAfterTextChange()
+    }
+
+    /// Scrolling waits for the push to finish; laying out mid-transition makes it stutter.
+    private func scrollToSearchMatch() {
+        guard hasAppeared, state == .loaded, let range = pendingSearchScroll else { return }
+        pendingSearchScroll = nil
+        textView.scrollRangeToVisible(range)
+    }
+
+    private func clearSearchHighlight() {
+        pendingSearchScroll = nil
+        guard let range = searchHighlightRange else { return }
+        searchHighlightRange = nil
+        invalidateHighlighting(inParagraphsContaining: [range])
     }
 
     private func refreshFoldingAfterTextChange() {
@@ -1027,6 +1077,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
     /// Whole-document replacement does not consistently preserve a text view's
     /// paragraph attributes, so reapply the editor's base typography explicitly.
     private func setText(_ text: String) {
+        clearSearchHighlight()
         textView.text = text
         textView.typingAttributes = OrgTheme.bodyAttributes
         guard textView.textStorage.length > 0 else { return }
@@ -1079,7 +1130,8 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             blockStateCache: blockStateCache,
             isFoldedContent: foldState.isHidden(range.location),
             features: features,
-            selectedRange: highlightingSelection
+            selectedRange: highlightingSelection,
+            searchHighlight: searchHighlightRange
         )
     }
 

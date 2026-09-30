@@ -202,6 +202,39 @@ final class FolderFileStore {
         }
     }
 
+    /// Keeps the files whose name or contents match, in their original order.
+    /// Returns early with what it has found if the calling task is cancelled.
+    func search(_ query: String, in files: [FileItem]) async -> [FileItem] {
+        await Self.search(query, in: files, presenter: presenter)
+    }
+
+    @concurrent
+    nonisolated private static func search(
+        _ query: String, in files: [FileItem], presenter: NSFilePresenter?
+    ) async -> [FileItem] {
+        var matches: [FileItem] = []
+        for file in files {
+            if Task.isCancelled { break }
+            if FileSearch.firstMatch(of: query, in: file.name) != nil
+                || FileSearch.firstMatch(of: query, in: (try? readText(at: file.url, presenter: presenter)) ?? "") != nil {
+                matches.append(file)
+            }
+        }
+        return matches
+    }
+
+    nonisolated private static func readText(at url: URL, presenter: NSFilePresenter? = nil) throws -> String {
+        var coordinationError: NSError?
+        var contents: Result<String, Error> = .success("")
+        NSFileCoordinator(filePresenter: presenter).coordinate(
+            readingItemAt: url, options: [], error: &coordinationError
+        ) { url in
+            contents = Result { try String(contentsOf: url, encoding: .utf8) }
+        }
+        if let coordinationError { throw coordinationError }
+        return try contents.get()
+    }
+
     /// Runs `init.org` apart from the refresh, so a script that never returns cannot
     /// hold up the file list.
     private func applyConfiguration(from source: String, generation: Int) {
@@ -398,16 +431,9 @@ final class FolderFileStore {
     nonisolated private static func readConfigurationSource(
         in folder: URL, previousSource: String?
     ) throws -> String? {
-        let url = folder.appendingPathComponent("init.org")
-        var coordinationError: NSError?
-        var contents: Result<String, Error> = .success("")
-        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { url in
-            contents = Result { try String(contentsOf: url, encoding: .utf8) }
-        }
-        if let coordinationError { contents = .failure(coordinationError) }
         let source: String
         do {
-            source = try contents.get()
+            source = try readText(at: folder.appendingPathComponent("init.org"))
         } catch CocoaError.fileReadNoSuchFile {
             source = ""
         }

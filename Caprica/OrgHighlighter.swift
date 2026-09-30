@@ -10,6 +10,9 @@ extension NSAttributedString.Key {
     static let orgHighlightIncludesLeadingKern = NSAttributedString.Key("orgHighlightIncludesLeadingKern")
     static let orgListMarkerSymbol = NSAttributedString.Key("orgListMarkerSymbol")
     static let orgTaskHighlight = NSAttributedString.Key("orgTaskHighlight")
+    /// A plain text highlight that covers exactly the marked characters, with none
+    /// of the padding task highlights have.
+    static let orgSearchHighlight = NSAttributedString.Key("orgSearchHighlight")
     static let orgSourceBlockBackground = NSAttributedString.Key("orgSourceBlockBackground")
 }
 
@@ -77,13 +80,22 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
     override func draw(at point: CGPoint, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
-        if let color = sourceBlockBackground, let rect = sourceBlockRect {
+        func fill(_ rect: CGRect, with color: UIColor) {
             context.saveGState()
             context.setFillColor(color.cgColor)
             context.fill(rect.offsetBy(dx: point.x, dy: point.y))
             context.restoreGState()
         }
+        if let color = sourceBlockBackground, let rect = sourceBlockRect {
+            fill(rect, with: color)
+        }
         for line in textLineFragments {
+            line.attributedString.enumerateAttribute(
+                .orgSearchHighlight, in: line.characterRange
+            ) { value, range, _ in
+                guard let color = value as? UIColor else { return }
+                fill(Self.highlightRect(for: range, in: line, padding: 0), with: color)
+            }
             let attributedString = line.attributedString
             attributedString.enumerateAttribute(
                 .orgTaskHighlight,
@@ -93,14 +105,9 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
                 let includesLeadingKern = attributedString.attribute(
                     .orgHighlightIncludesLeadingKern, at: range.location, effectiveRange: nil
                 ) as? Bool == true
-                let rect = Self.highlightRect(
+                fill(Self.highlightRect(
                     for: range, in: line, includesLeadingKern: includesLeadingKern
-                )
-                    .offsetBy(dx: point.x, dy: point.y)
-                context.saveGState()
-                context.setFillColor(color.cgColor)
-                context.fill(rect)
-                context.restoreGState()
+                ), with: color)
             }
         }
         super.draw(at: point, in: context)
@@ -167,7 +174,8 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
 
     static func highlightRect(
         for range: NSRange, in line: NSTextLineFragment,
-        includesLeadingKern: Bool = false
+        includesLeadingKern: Bool = false,
+        padding: CGFloat = OrgTheme.taskHighlightHorizontalPadding
     ) -> CGRect {
         func kern(at location: Int) -> CGFloat {
             guard NSLocationInRange(location, line.characterRange) else { return 0 }
@@ -181,7 +189,7 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
         let leadingKern = kern(at: range.location - 1)
         let start = line.locationForCharacter(at: range.location).x
             + (includesLeadingKern
-                ? -leadingKern / 2 + OrgTheme.taskHighlightHorizontalPadding
+                ? -leadingKern / 2 + padding
                 : leadingKern / 2)
         let end = line.locationForCharacter(at: NSMaxRange(range)).x - kern(at: NSMaxRange(range) - 1) / 2
         let bounds = line.typographicBounds
@@ -190,7 +198,7 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
             y: bounds.minY,
             width: end - start,
             height: bounds.height
-        ).insetBy(dx: -OrgTheme.taskHighlightHorizontalPadding, dy: 0)
+        ).insetBy(dx: -padding, dy: 0)
     }
 }
 
@@ -219,9 +227,10 @@ enum OrgHighlighter {
         blockStateCache: OrgBlockParser.Cache,
         isFoldedContent: Bool = false,
         features: OrgFeatures = .default,
-        selectedRange: NSRange? = nil
+        selectedRange: NSRange? = nil,
+        searchHighlight: NSRange? = nil
     ) -> NSTextParagraph? {
-        let styles = styles(
+        var styles = styles(
             forParagraph: range,
             in: textStorage.mutableString,
             blockStateCache: blockStateCache,
@@ -229,6 +238,15 @@ enum OrgHighlighter {
             features: features,
             selectedRange: selectedRange
         )
+        if let searchHighlight {
+            let overlap = NSIntersectionRange(range, searchHighlight)
+            if overlap.length > 0 {
+                styles.append(Style(
+                    range: NSRange(location: overlap.location - range.location, length: overlap.length),
+                    attributes: [.orgSearchHighlight: OrgTheme.searchHighlightColor]
+                ))
+            }
+        }
         guard !styles.isEmpty else { return nil }
 
         let styled = NSMutableAttributedString(

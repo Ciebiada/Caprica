@@ -15,6 +15,27 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     private let fileStore = FolderFileStore()
     private var storeState: FolderFileStore.State = .loading
 
+    private let searchController = UISearchController(searchResultsController: nil)
+    private var searchQuery = ""
+    private var searchTask: Task<Void, Never>?
+    /// Content matches are still being searched for, so an empty list isn't final.
+    private var isSearchPending = false
+    /// The Search key was pressed before content matches finished.
+    private var opensTopResultWhenSearchFinishes = false
+    private var isFiltering: Bool { FileSearch.isActive(searchQuery) }
+
+    private lazy var addButtonItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(
+            systemItem: .add,
+            primaryAction: UIAction { [weak self] _ in self?.showCreateFileAlert() }
+        )
+        item.accessibilityLabel = "Add File"
+        // Keep it a separate button beside the search field, not part of its capsule.
+        item.sharesBackground = false
+        item.isEnabled = false
+        return item
+    }()
+
     private lazy var collectionView: UICollectionView = {
         var configuration = UICollectionLayoutListConfiguration(appearance: .plain)
         configuration.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
@@ -68,7 +89,14 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        navigationController?.setToolbarHidden(false, animated: animated)
         refreshFiles()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // FileViewController has its own keyboard toolbar.
+        navigationController?.setToolbarHidden(true, animated: animated)
     }
 
     override func updateContentUnavailableConfiguration(
@@ -107,6 +135,8 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                 self?.showFolderPicker()
             }
             contentUnavailableConfiguration = configuration
+        case .available where isFiltering && !isSearchPending && dataSource.snapshot().numberOfItems == 0:
+            contentUnavailableConfiguration = UIContentUnavailableConfiguration.search()
         case let .available(files) where files.isEmpty:
             var configuration = UIContentUnavailableConfiguration.empty()
             configuration.image = UIImage(systemName: "doc.text")
@@ -120,12 +150,15 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
 
     private func configureNavigation() {
         title = "Files"
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            systemItem: .add,
-            primaryAction: UIAction { [weak self] _ in self?.showCreateFileAlert() }
+        searchController.searchResultsUpdater = self
+        searchController.obscuresBackgroundDuringPresentation = false
+        searchController.searchBar.searchTextField.addAction(
+            UIAction { [weak self] _ in self?.openTopResult() }, for: .primaryActionTriggered
         )
-        navigationItem.rightBarButtonItem?.accessibilityLabel = "Add File"
-        navigationItem.rightBarButtonItem?.isEnabled = false
+        navigationItem.searchController = searchController
+        navigationItem.searchBarPlacementAllowsToolbarIntegration = true
+        definesPresentationContext = true
+        toolbarItems = [navigationItem.searchBarPlacementBarButtonItem, addButtonItem]
     }
 
     private func configureCollectionView() {
@@ -171,15 +204,65 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         fileStore.onStateChange = { [weak self] state in
             guard let self else { return }
             storeState = state
-            if case let .available(updatedFiles) = state {
-                navigationItem.rightBarButtonItem?.isEnabled = true
-                applySnapshot(updatedFiles)
+            if case .available = state {
+                addButtonItem.isEnabled = true
             } else {
-                navigationItem.rightBarButtonItem?.isEnabled = false
-                applySnapshot([])
+                addButtonItem.isEnabled = false
             }
-            setNeedsUpdateContentUnavailableConfiguration()
+            applyFilter()
         }
+    }
+
+    /// Shows the store's files narrowed by the search query, once the background
+    /// search over names and contents finishes.
+    private func applyFilter() {
+        searchTask?.cancel()
+        isSearchPending = false
+        opensTopResultWhenSearchFinishes = false
+        guard case let .available(files) = storeState else {
+            showFiles([])
+            return
+        }
+        guard isFiltering else {
+            showFiles(files)
+            return
+        }
+
+        // Keep the current list until the full results arrive. Showing name matches first
+        // would drop files that match by content only to add them back a moment later.
+        let query = searchQuery
+        isSearchPending = true
+        setNeedsUpdateContentUnavailableConfiguration()
+        searchTask = Task { [weak self, fileStore] in
+            let matches = await fileStore.search(query, in: files)
+            guard !Task.isCancelled, let self else { return }
+            isSearchPending = false
+            showFiles(matches)
+            if opensTopResultWhenSearchFinishes {
+                opensTopResultWhenSearchFinishes = false
+                openTopResult()
+            }
+        }
+    }
+
+    /// The Search key opens the first match, waiting for content matches if needed.
+    private func openTopResult() {
+        guard isFiltering else { return }
+        if isSearchPending {
+            opensTopResultWhenSearchFinishes = true
+        } else if let file = dataSource.itemIdentifier(for: IndexPath(item: 0, section: 0)) {
+            open(file)
+        }
+    }
+
+    private func open(_ file: FolderFileStore.FileItem) {
+        let viewController = FileViewController(file: file, searchQuery: isFiltering ? searchQuery : nil)
+        navigationController?.pushViewController(viewController, animated: true)
+    }
+
+    private func showFiles(_ files: [FolderFileStore.FileItem]) {
+        applySnapshot(files)
+        setNeedsUpdateContentUnavailableConfiguration()
     }
 
     private func applySnapshot(_ files: [FolderFileStore.FileItem]) {
@@ -273,10 +356,10 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     private func createFile(named name: String) {
-        navigationItem.rightBarButtonItem?.isEnabled = false
+        addButtonItem.isEnabled = false
         Task { [weak self] in
             guard let self else { return }
-            defer { navigationItem.rightBarButtonItem?.isEnabled = true }
+            defer { addButtonItem.isEnabled = true }
 
             do {
                 try await fileStore.createFile(named: name)
@@ -329,13 +412,21 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     }
 }
 
+extension ViewController: UISearchResultsUpdating {
+    func updateSearchResults(for searchController: UISearchController) {
+        let query = searchController.searchBar.text ?? ""
+        guard query != searchQuery else { return }
+        searchQuery = query
+        applyFilter()
+    }
+}
+
 extension ViewController: UICollectionViewDelegate {
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
         guard let file = dataSource.itemIdentifier(for: indexPath) else { return }
 
-        let viewController = FileViewController(file: file)
-        navigationController?.pushViewController(viewController, animated: true)
+        open(file)
     }
 
     func collectionView(
