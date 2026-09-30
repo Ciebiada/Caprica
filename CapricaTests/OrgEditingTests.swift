@@ -48,6 +48,73 @@ final class OrgEditingTests: XCTestCase {
         XCTAssertEqual(textView.selectedRange, selection)
     }
 
+    func testSelectingFoldedHeadingCopiesAndDeletesItsSubtree() async throws {
+        let source = "* Parent\nBody\n** Child\nChild body\n* Peer"
+        let url = try makeTemporaryFile(contents: source)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap {
+            $0 as? UIWindowScene
+        }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let textView = controller.textView
+        let loaded = await eventually { textView.text == source && textView.isEditable }
+        XCTAssertTrue(loaded)
+        XCTAssertTrue(textView.becomeFirstResponder())
+        XCTAssertEqual(controller.toggleFold(at: 0), .folded)
+
+        let visibleSelection = (source as NSString).range(of: "Parent")
+        textView.selectedRange = visibleSelection
+        controller.textViewDidChangeSelection(textView)
+        let expected = "* Parent\nBody\n** Child\nChild body\n"
+        XCTAssertEqual(textView.selectedRange, visibleSelection)
+
+        textView.copy(nil)
+        XCTAssertEqual(textView.selectedRange, visibleSelection)
+        XCTAssertEqual(UIPasteboard.general.string, expected)
+        textView.deleteBackward()
+        XCTAssertEqual(textView.text, "* Peer")
+    }
+
+    func testCuttingFoldedHeadingUsesVisibleSelectionAndRemovesSubtree() throws {
+        let source = "* Parent\nBody\n* Peer"
+        let (controller, textView, _) = try makeEditor(initialText: source)
+        textView.isEditable = true
+        XCTAssertEqual(controller.toggleFold(at: 0), .folded)
+        let visibleSelection = (source as NSString).range(of: "* Parent")
+        textView.selectedRange = visibleSelection
+
+        textView.cut(nil)
+
+        XCTAssertEqual(UIPasteboard.general.string, "* Parent\nBody\n")
+        XCTAssertEqual(textView.text, "* Peer")
+    }
+
+    func testReplacingFoldedHeadingKeepsFollowingSiblingOnItsOwnLine() throws {
+        let source = "* Parent\nBody\n** Child\nChild body\n* Peer"
+        let cases = [
+            ("New", "New\n* Peer"),
+            ("* New\nNotes", "* New\nNotes\n* Peer"),
+            ("* New\n", "* New\n* Peer")
+        ]
+        for (replacement, expected) in cases {
+            let (controller, textView, _) = try makeEditor(initialText: source)
+            textView.isEditable = true
+            XCTAssertEqual(controller.toggleFold(at: 0), .folded)
+            let visibleSelection = (source as NSString).range(of: "Parent")
+            textView.selectedRange = visibleSelection
+
+            XCTAssertFalse(controller.textView(
+                textView, shouldChangeTextIn: visibleSelection, replacementText: replacement
+            ))
+            XCTAssertEqual(textView.text, expected)
+        }
+    }
+
     func testTodoCyclePreservesCaretAndUsesDeclaredOrder() throws {
         let cases: [(String, String)] = [
             ("* |", "* TODO |"),
@@ -548,6 +615,44 @@ final class OrgEditingTests: XCTestCase {
                 XCTAssertEqual(controller.toggleFold(at: 0), .children,
                                "typing the sibling must leave the parent folded")
             }
+        }
+    }
+
+    func testDoubleSpacePeriodInNewSiblingKeepsPreviousHeadingFolded() throws {
+        for (suffix, bypassesDelegate) in [
+            ("", false), ("\n", false), ("\n* Peer", false),
+            ("", true), ("\n* Peer", true)
+        ] {
+            let initialText = "* Parent\nBody\n** Child\nChild body" + suffix
+            let (controller, textView, _) = try makeEditor(initialText: initialText)
+            textView.selectedRange = NSRange(location: "* Parent".utf16.count, length: 0)
+            XCTAssertEqual(controller.toggleFold(at: 0), .folded)
+            type("\n", in: controller, textView: textView)
+
+            func replace(
+                _ range: NSRange, with replacement: String, bypassingDelegate: Bool = false
+            ) {
+                if bypassingDelegate || controller.textView(
+                    textView, shouldChangeTextIn: range, replacementText: replacement
+                ) {
+                    textView.textStorage.replaceCharacters(in: range, with: replacement)
+                    textView.selectedRange = NSRange(
+                        location: range.location + replacement.utf16.count, length: 0
+                    )
+                    controller.textViewDidChange(textView)
+                }
+            }
+            for character in "Sibling " {
+                replace(textView.selectedRange, with: String(character))
+            }
+            // The keyboard's double-space shortcut replaces the previous space.
+            let space = NSRange(location: textView.selectedRange.location - 1, length: 1)
+            // On device it can reach the storage without a delegate callback.
+            replace(space, with: ". ", bypassingDelegate: bypassesDelegate)
+
+            XCTAssertTrue(textView.text.contains("\n* Sibling. "), suffix)
+            XCTAssertEqual(controller.toggleFold(at: 0), .children,
+                           "the double-space period must leave the parent folded")
         }
     }
 

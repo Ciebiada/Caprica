@@ -624,11 +624,94 @@ enum OrgFolding {
             in string: NSString,
             blockStateCache: OrgBlockParser.Cache
         ) -> NSRange {
-            collapsedSelection(
+            if selectedRange.length > 0 {
+                return selectionAtVisibleBoundaries(
+                    selectedRange,
+                    in: string,
+                    blockStateCache: blockStateCache
+                )
+            }
+            return collapsedSelection(
                 containing: selectedRange,
                 in: string,
                 blockStateCache: blockStateCache
             )?.adjusted ?? selectedRange
+        }
+
+        /// Visible folded headings starting at or before `end`, each paired with
+        /// the range its fold conceals.
+        private func concealedRegions(
+            upTo end: Int,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) -> [(heading: Heading, hidden: NSRange)] {
+            guard hasFoldMarkers else { return [] }
+            return visibleCollapsedHeadings(in: string, blockStateCache: blockStateCache)
+                .prefix { $0.lineRange.location <= end }
+                .map { heading in
+                    let hidden = collapsedLocations.contains(heading.lineRange.location)
+                        ? heading.contentRange
+                        : sectionRange(of: heading, in: string, blockStateCache: blockStateCache)
+                    return (heading, hidden)
+                }
+        }
+
+        /// Keep both UIKit selection handles on visible text. A line selection may
+        /// end just after the headline's newline, which is already concealed.
+        private func selectionAtVisibleBoundaries(
+            _ selection: NSRange,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) -> NSRange {
+            var start = selection.location
+            var end = NSMaxRange(selection)
+            for (heading, hidden) in concealedRegions(
+                upTo: end, in: string, blockStateCache: blockStateCache
+            ) {
+                if start >= hidden.location && start < NSMaxRange(hidden) {
+                    start = heading.lineRange.location
+                }
+                if end >= hidden.location
+                    && (end < NSMaxRange(hidden)
+                        || (NSMaxRange(hidden) == string.length && end == NSMaxRange(hidden))) {
+                    end = NSMaxRange(heading.headlineRange)
+                }
+            }
+            return NSRange(location: start, length: end - start)
+        }
+
+        /// A visible folded headline represents its entire hidden entry when it is
+        /// selected. Expand the document range only when acting on the selection;
+        /// storing this range in UITextView would hide the trailing selection handle.
+        func selectionIncludingCollapsedContent(
+            _ selection: NSRange,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) -> NSRange {
+            var start = selection.location
+            var end = NSMaxRange(selection)
+            for (heading, hidden) in concealedRegions(
+                upTo: end, in: string, blockStateCache: blockStateCache
+            ) where hidden.length > 0 {
+                if start >= hidden.location && start < NSMaxRange(hidden) {
+                    start = heading.lineRange.location
+                }
+                if end > hidden.location && end < NSMaxRange(hidden) {
+                    end = NSMaxRange(hidden)
+                }
+                // Selecting the whole visible headline, with or without its Org
+                // prefix, also selects the subtree represented by the fold marker.
+                let titleStart = OrgHeading(string.substring(with: heading.headlineRange))
+                    .map { heading.headlineRange.location + NSMaxRange($0.prefixRange) }
+                    ?? NSMaxRange(heading.markerRange)
+                if start <= titleStart,
+                   end >= NSMaxRange(heading.headlineRange),
+                   start < end {
+                    start = min(start, heading.lineRange.location)
+                    end = max(end, NSMaxRange(hidden))
+                }
+            }
+            return NSRange(location: start, length: end - start)
         }
 
         /// An edit can move a fold boundary over its resulting selection. Reveal

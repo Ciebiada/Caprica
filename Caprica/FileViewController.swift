@@ -201,6 +201,17 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             return self.sourceScrolling.offset(for: block)
         }
         textView.revealSourceCaret = { [weak self] in self?.revealSourceCaret() }
+        textView.selectionForAction = { [weak self] selection in
+            guard let self else { return selection }
+            return self.foldState.selectionIncludingCollapsedContent(
+                selection,
+                in: self.textView.textStorage.mutableString,
+                blockStateCache: self.blockStateCache
+            )
+        }
+        textView.deleteSelectionForCut = { [weak self] range in
+            self?.replaceSelection(range, with: "")
+        }
         textView.isEditable = false
         textView.backgroundColor = OrgTheme.backgroundColor
         textView.textColor = OrgTheme.textColor
@@ -411,6 +422,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
     func textViewDidChange(_ textView: UITextView) {
         refreshFoldingAfterTextChange()
         recordTextChange()
+        scheduleAutocapitalizationUpdate()
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
@@ -847,6 +859,8 @@ final class FileViewController: UIViewController, UITextViewDelegate,
     /// `.words` for the keystroke that starts such a line, so it capitalizes the way
     /// the start of a line does. Each crossing costs an input view reload, so only
     /// change the trait when it actually differs.
+    private var isAutocapitalizationUpdatePending = false
+
     private func updateAutocapitalization() {
         guard textView.isFirstResponder else { return }
 
@@ -863,6 +877,45 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         guard textView.autocapitalizationType != capitalization else { return }
         textView.autocapitalizationType = capitalization
         textView.reloadInputViews()
+    }
+
+    private func replaceSelection(_ range: NSRange, with text: String) {
+        pendingShortcut = nil
+        apply(OrgEditing.Edit(
+            range: range,
+            replacement: text,
+            selectedRange: NSRange(location: range.location + text.utf16.count, length: 0)
+        ))
+    }
+
+    /// Keep the subtree's final line break when replacement text would otherwise
+    /// run into the following sibling. Deletion still removes it.
+    private func replacementRange(for actionRange: NSRange, replacementText text: String) -> NSRange {
+        let string = textView.textStorage.mutableString
+        guard let last = text.last, !last.isNewline,
+              actionRange.length > 0, NSMaxRange(actionRange) < string.length
+        else { return actionRange }
+        var contentsEnd = 0
+        string.getLineStart(
+            nil, end: nil, contentsEnd: &contentsEnd,
+            for: NSRange(location: NSMaxRange(actionRange) - 1, length: 0)
+        )
+        var range = actionRange
+        range.length = min(range.length, max(0, contentsEnd - range.location))
+        return range
+    }
+
+    /// Typing doesn't wait for the caret to settle: `.words` must end with the first
+    /// character after a prefix, or every word typed in one burst is capitalized, and
+    /// it must start as soon as a shortcut like `- ` creates one. Defer past the
+    /// keyboard's current insertion so the reload doesn't interrupt it.
+    private func scheduleAutocapitalizationUpdate() {
+        guard !isAutocapitalizationUpdatePending else { return }
+        isAutocapitalizationUpdatePending = true
+        DispatchQueue.main.async { [weak self] in
+            self?.isAutocapitalizationUpdatePending = false
+            self?.updateAutocapitalization()
+        }
     }
 
     private func updateMarkerVisibility() {
@@ -901,9 +954,24 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             in: textView.textStorage.mutableString,
             blockStateCache: blockStateCache
         )
-        guard adjustedRange == range else {
+        if range.length == 0, adjustedRange != range {
             textView.selectedRange = adjustedRange
             return false
+        }
+
+        if range.length > 0, textView.markedTextRange == nil {
+            let actionRange = foldState.selectionIncludingCollapsedContent(
+                adjustedRange,
+                in: textView.textStorage.mutableString,
+                blockStateCache: blockStateCache
+            )
+            if actionRange != range {
+                replaceSelection(
+                    replacementRange(for: actionRange, replacementText: text),
+                    with: text
+                )
+                return false
+            }
         }
 
         guard textView.markedTextRange == nil else {
@@ -1283,6 +1351,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         textView.selectedRange = edit.selectedRange
         refreshFoldingAfterTextChange()
         recordTextChange()
+        scheduleAutocapitalizationUpdate()
         return transaction
     }
 
@@ -1316,10 +1385,25 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         pendingTextChange = nil
         guard let pending,
               delta == pending.replacement.utf16.count - pending.range.length else {
-            // Reloads and edits that bypass shouldChangeTextIn have no old-text
-            // analysis. Rebuild instead of reusing offsets from another string.
-            foldState.reset()
-            sourceScrolling.reset()
+            // Edits that bypass shouldChangeTextIn, like the keyboard's double-space
+            // period, have no old-text analysis. The storage still reports the span
+            // it replaced, so shift folds past it rather than discarding them all.
+            // Whole-document reloads replace every fold location this way too.
+            let replacedRange = NSRange(
+                location: editedRange.location,
+                length: editedRange.length - delta
+            )
+            if replacedRange.length >= 0,
+               NSMaxRange(replacedRange) <= textStorage.length - delta {
+                let replacement = textStorage.mutableString.substring(with: editedRange)
+                sourceScrolling.prepareEdit(
+                    replacedRange, replacementLength: editedRange.length
+                )
+                foldState.prepareForEdit(replacing: replacedRange, with: replacement)
+            } else {
+                foldState.reset()
+                sourceScrolling.reset()
+            }
             blockStateCache.reset()
             pendingBlockInvalidationStart = 0
             return

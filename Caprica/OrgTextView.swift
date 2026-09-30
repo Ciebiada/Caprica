@@ -6,7 +6,28 @@ final class OrgTextView: UITextView {
     var didLayout: (() -> Void)?
     var preservesExpandedSection = false
     var revealSourceCaret: (() -> Void)?
+    var selectionForAction: ((NSRange) -> NSRange)?
+    var deleteSelectionForCut: ((NSRange) -> Void)?
     private(set) var isMovingFloatingCursor = false
+
+    /// The range a copy or cut acts on when it differs from what is visibly selected.
+    private var expandedActionRange: NSRange? {
+        guard let range = selectionForAction?(selectedRange),
+              range != selectedRange, range.length > 0 else { return nil }
+        return range
+    }
+
+    override func copy(_ sender: Any?) {
+        guard let range = expandedActionRange else { return super.copy(sender) }
+        UIPasteboard.general.string = textStorage.mutableString.substring(with: range)
+    }
+
+    override func cut(_ sender: Any?) {
+        guard isEditable, let range = expandedActionRange,
+              let deleteSelectionForCut else { return super.cut(sender) }
+        UIPasteboard.general.string = textStorage.mutableString.substring(with: range)
+        deleteSelectionForCut(range)
+    }
 
     override func beginFloatingCursor(at point: CGPoint) {
         isMovingFloatingCursor = true

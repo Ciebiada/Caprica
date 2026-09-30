@@ -331,13 +331,114 @@ final class OrgFoldingTests: XCTestCase {
                 )
             }
         }
-        let visible = NSRange(location: 0, length: headings[0].headlineRange.length)
+        let visible = NSRange(location: 2, length: 3)
         XCTAssertEqual(state.selectionOutsideCollapsedContent(visible, in: text, blockStateCache: cache), visible)
         let crossing = NSRange(location: 0, length: headings[1].headlineRange.location)
         XCTAssertEqual(
-            state.selectionOutsideCollapsedContent(crossing, in: text, blockStateCache: cache).location,
-            NSMaxRange(headings[0].headlineRange)
+            state.selectionOutsideCollapsedContent(crossing, in: text, blockStateCache: cache),
+            crossing
         )
+    }
+
+    func testFoldedHeadingHandlesStayVisibleWhileActionsIncludeSubtrees() throws {
+        let text = "* First\nBody\n** Child\nChild body\n* Second\nSecond body\n* Third" as NSString
+        let state = OrgFolding.State()
+        let cache = OrgBlockParser.Cache()
+        let headings = state.visibleFoldableHeadings(in: text, blockStateCache: cache)
+        let first = try XCTUnwrap(headings.first)
+        let second = try XCTUnwrap(headings.first {
+            text.substring(with: $0.headlineRange) == "* Second"
+        })
+        state.collapse(first)
+        state.collapse(second)
+        _ = state.refresh(in: text, blockStateCache: cache)
+
+        func visible(_ range: NSRange) -> NSRange {
+            state.selectionOutsideCollapsedContent(range, in: text, blockStateCache: cache)
+        }
+        func action(_ range: NSRange) -> NSRange {
+            state.selectionIncludingCollapsedContent(visible(range), in: text, blockStateCache: cache)
+        }
+        let firstSubtree = NSRange(location: 0, length: NSMaxRange(first.contentRange))
+        XCTAssertEqual(visible(first.headlineRange), first.headlineRange)
+        XCTAssertEqual(action(first.headlineRange), firstSubtree)
+        XCTAssertEqual(visible(text.range(of: "First")), text.range(of: "First"))
+        XCTAssertEqual(action(text.range(of: "First")), firstSubtree)
+        XCTAssertEqual(visible(first.lineRange), first.headlineRange)
+        XCTAssertEqual(action(first.lineRange), firstSubtree)
+        XCTAssertEqual(action(NSRange(location: 2, length: 3)), NSRange(location: 2, length: 3))
+        XCTAssertEqual(
+            visible(NSRange(location: 0, length: NSMaxRange(second.headlineRange))),
+            NSRange(location: 0, length: NSMaxRange(second.headlineRange))
+        )
+        XCTAssertEqual(
+            action(NSRange(location: 0, length: NSMaxRange(second.headlineRange))),
+            NSRange(location: 0, length: NSMaxRange(second.contentRange))
+        )
+        XCTAssertEqual(
+            visible(NSRange(location: 0, length: first.contentRange.location + 2)),
+            first.headlineRange,
+            "a drag ending inside hidden content keeps its handle on the headline"
+        )
+        XCTAssertEqual(
+            action(NSRange(location: 0, length: first.contentRange.location + 2)),
+            firstSubtree,
+            "the same drag still acts on the whole subtree"
+        )
+        XCTAssertEqual(
+            visible(NSRange(location: first.contentRange.location + 2,
+                             length: NSMaxRange(second.headlineRange)
+                                 - first.contentRange.location - 2)),
+            NSRange(location: 0, length: NSMaxRange(second.headlineRange)),
+            "a drag starting inside hidden content uses the heading's visible start"
+        )
+        XCTAssertEqual(
+            action(NSRange(location: first.contentRange.location + 2,
+                           length: NSMaxRange(second.headlineRange)
+                               - first.contentRange.location - 2)),
+            NSRange(location: 0, length: NSMaxRange(second.contentRange)),
+            "the action includes both selected subtrees"
+        )
+    }
+
+    func testMovingStartHandleAboveFoldedHeadingKeepsEndHandleAtHeadline() throws {
+        let text = "Before\n* Heading\nHidden\n* Peer" as NSString
+        let cache = OrgBlockParser.Cache()
+        let state = OrgFolding.State()
+        let heading = try XCTUnwrap(state.heading(at: "Before\n".utf16.count,
+                                                  in: text, blockStateCache: cache))
+        state.collapse(heading)
+        _ = state.refresh(in: text, blockStateCache: cache)
+
+        let headlineEnd = NSMaxRange(heading.headlineRange)
+        let headingSelection = heading.headlineRange
+        let extendedStart = NSRange(location: 0, length: headlineEnd)
+        XCTAssertEqual(state.selectionOutsideCollapsedContent(
+            headingSelection, in: text, blockStateCache: cache
+        ), headingSelection)
+        XCTAssertEqual(state.selectionOutsideCollapsedContent(
+            extendedStart, in: text, blockStateCache: cache
+        ), extendedStart)
+        XCTAssertEqual(state.selectionIncludingCollapsedContent(
+            extendedStart, in: text, blockStateCache: cache
+        ), NSRange(location: 0, length: NSMaxRange(heading.contentRange)))
+    }
+
+    func testSelectionEndingAtFinalFoldStaysOnVisibleHeadline() throws {
+        let text = "* Heading\nHidden" as NSString
+        let cache = OrgBlockParser.Cache()
+        let state = OrgFolding.State()
+        let heading = try XCTUnwrap(state.heading(at: 0, in: text, blockStateCache: cache))
+        state.collapse(heading)
+        _ = state.refresh(in: text, blockStateCache: cache)
+
+        let wholeDocument = NSRange(location: 0, length: text.length)
+        XCTAssertEqual(state.selectionOutsideCollapsedContent(
+            wholeDocument, in: text, blockStateCache: cache
+        ), heading.headlineRange)
+        XCTAssertEqual(state.selectionIncludingCollapsedContent(
+            heading.headlineRange, in: text, blockStateCache: cache
+        ), wholeDocument)
     }
 
     func testFoldStateClampsSelectionsOutOfCollapsedContent() throws {
