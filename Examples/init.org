@@ -71,4 +71,7 @@ and unsupported values report an error and leave the last valid settings active.
 
 This is a small configuration API, not an Emacs Lisp runtime. JavaScript has no
 access to native app objects, files, or networking. Keep configuration scripts
-short and synchronous; JavaScript execution currently has no time limit.
+short and synchronous. If a script takes longer than two seconds, Caprica
+reports an error and keeps the last valid settings. JavaScript cannot be
+interrupted, though, so a script that never finishes keeps running in the
+background until the app is quit.

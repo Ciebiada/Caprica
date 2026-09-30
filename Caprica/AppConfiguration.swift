@@ -1,9 +1,10 @@
 import UIKit
+import Observation
 
 @MainActor
+@Observable
 final class AppConfiguration {
     static let shared = AppConfiguration()
-    static let didChange = Notification.Name("CapricaConfigurationDidChange")
     private(set) var current = OrgConfiguration()
 
     var interfaceStyle: UIUserInterfaceStyle {
@@ -22,6 +23,5 @@ final class AppConfiguration {
                 window.overrideUserInterfaceStyle = interfaceStyle
             }
         }
-        NotificationCenter.default.post(name: Self.didChange, object: nil)
     }
 }

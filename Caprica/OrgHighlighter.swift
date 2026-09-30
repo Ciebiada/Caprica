@@ -69,11 +69,7 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
 
     override var renderingSurfaceBounds: CGRect {
         var bounds = super.renderingSurfaceBounds
-        if let rect = sourceBlockRect {
-            bounds = bounds.union(rect)
-            bounds.origin.x = rect.minX
-            bounds.size.width = rect.width
-        }
+        if let rect = sourceBlockRect { bounds = bounds.union(rect) }
         if let rect = foldMarkerRect { bounds = bounds.union(rect) }
         return bounds
     }
@@ -81,12 +77,6 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
     override func draw(at point: CGPoint, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
-        if let rect = sourceBlockRect {
-            context.clip(to: CGRect(
-                x: point.x + rect.minX, y: point.y + renderingSurfaceBounds.minY,
-                width: rect.width, height: renderingSurfaceBounds.height
-            ))
-        }
         if let color = sourceBlockBackground, let rect = sourceBlockRect {
             context.saveGState()
             context.setFillColor(color.cgColor)
@@ -248,20 +238,6 @@ enum OrgHighlighter {
             styled.addAttributes(style.attributes, range: style.range)
         }
         return NSTextParagraph(attributedString: styled)
-    }
-
-    static func styles(
-        inLine line: String,
-        features: OrgFeatures = .default,
-        selectedRange: NSRange? = nil
-    ) -> [Style] {
-        ordinaryStyles(
-            inLine: line,
-            paragraphLocation: 0,
-            todoKeywords: .default,
-            features: features,
-            selectedRange: selectedRange
-        )
     }
 
     static func styles(

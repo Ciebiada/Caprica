@@ -10,42 +10,47 @@ protocol OrgDocumentDelegate: AnyObject {
     func orgDocument(_ document: OrgDocument, didReload text: String)
 }
 
-nonisolated final class OrgDocument: UIDocument, @unchecked Sendable {
-    private let lock = NSLock()
-    private var storedText = ""
-    private var loadRevision = 0
+/// One Org file. The editor owns the live text: a save asks `textProvider` for it
+/// instead of the editor pushing a copy of the whole document on every keystroke.
+final class OrgDocument: UIDocument, @unchecked Sendable {
+    weak var delegate: OrgDocumentDelegate?
 
-    @MainActor weak var delegate: OrgDocumentDelegate?
+    /// The editor's current text, consulted whenever the document is saved.
+    var textProvider: (() -> String?)?
 
-    var text: String {
-        get { lock.withLock { storedText } }
-        set { lock.withLock { storedText = newValue } }
+    /// The file's contents as of the last load, and what a save writes while no
+    /// editor is attached.
+    private(set) var loadedText = ""
+    private var hasLoaded = false
+
+    /// Hands the editor's text back to the document, for a save that may run after
+    /// the editor is gone.
+    func detachEditor() {
+        if let text = textProvider?() { loadedText = text }
+        textProvider = nil
     }
 
-    override func contents(forType typeName: String) throws -> Any {
-        Data(text.utf8)
+    // UIDocument documents these as main-queue calls. Hop explicitly when they are
+    // not, so a wrong assumption costs a blocked thread rather than a crash.
+    nonisolated private func onMain<T>(_ work: @MainActor () -> T) -> T {
+        if Thread.isMainThread { return MainActor.assumeIsolated(work) }
+        return DispatchQueue.main.sync { MainActor.assumeIsolated(work) }
     }
 
-    override func load(fromContents contents: Any, ofType typeName: String?) throws {
+    nonisolated override func contents(forType typeName: String) throws -> Any {
+        onMain { Data((textProvider?() ?? loadedText).utf8) }
+    }
+
+    nonisolated override func load(fromContents contents: Any, ofType typeName: String?) throws {
         guard let data = contents as? Data,
               let text = String(data: data, encoding: .utf8) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let (isReload, revision) = lock.withLock {
-            let isReload = loadRevision > 0
-            storedText = text
-            loadRevision += 1
-            return (isReload, loadRevision)
+        onMain {
+            loadedText = text
+            // The first load is the open; later ones are changes that arrived from elsewhere.
+            if hasLoaded { delegate?.orgDocument(self, didReload: text) }
+            hasLoaded = true
         }
-
-        guard isReload else { return }
-        Task { @MainActor [weak self, text, revision] in
-            guard let self, isCurrentLoad(revision) else { return }
-            delegate?.orgDocument(self, didReload: text)
-        }
-    }
-
-    private func isCurrentLoad(_ revision: Int) -> Bool {
-        lock.withLock { loadRevision == revision }
     }
 }

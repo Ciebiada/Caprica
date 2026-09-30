@@ -64,7 +64,6 @@ final class FolderFileStore {
 
     nonisolated struct FileItem: Hashable, Sendable {
         let url: URL
-        let isEmpty: Bool
 
         var name: String { url.lastPathComponent }
         var baseName: String { url.deletingPathExtension().lastPathComponent }
@@ -173,7 +172,7 @@ final class FolderFileStore {
             let result = await Task.detached(priority: .userInitiated) {
                 let files = Self.readFiles(in: folderURL, presenter: presenter)
                 let configuration = Result {
-                    try Self.readConfiguration(in: folderURL, previousSource: previousSource)
+                    try Self.readConfigurationSource(in: folderURL, previousSource: previousSource)
                 }
                 return (files: files, configuration: configuration)
             }.value
@@ -185,9 +184,9 @@ final class FolderFileStore {
                 case let .success(files):
                     state = .available(files)
                     do {
-                        if let update = try result.configuration.get() {
-                            configurationSource = update.source
-                            AppConfiguration.shared.apply(try update.configuration.get())
+                        if let source = try result.configuration.get() {
+                            configurationSource = source
+                            applyConfiguration(from: source, generation: currentGeneration)
                         }
                     } catch {
                         onConfigurationError?(error)
@@ -199,6 +198,20 @@ final class FolderFileStore {
             if refreshRequested {
                 refreshRequested = false
                 refresh()
+            }
+        }
+    }
+
+    /// Runs `init.org` apart from the refresh, so a script that never returns cannot
+    /// hold up the file list.
+    private func applyConfiguration(from source: String, generation: Int) {
+        Task { [weak self] in
+            let result = await Self.evaluateConfiguration(source)
+            guard let self, generation == self.generation, configurationSource == source else { return }
+            do {
+                AppConfiguration.shared.apply(try result.get())
+            } catch {
+                onConfigurationError?(error)
             }
         }
     }
@@ -338,14 +351,53 @@ final class FolderFileStore {
         folderURL = nil
     }
 
-    nonisolated private struct ConfigurationUpdate: Sendable {
-        let source: String
-        let configuration: Result<OrgConfiguration, Error>
+    nonisolated private static let configurationTimeLimit: TimeInterval = 2
+
+    /// Resumes its continuation once, for whichever of the script and the timeout
+    /// finishes first.
+    nonisolated private final class FirstResult: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Result<OrgConfiguration, Error>, Never>?
+
+        init(_ continuation: CheckedContinuation<Result<OrgConfiguration, Error>, Never>) {
+            self.continuation = continuation
+        }
+
+        func resume(_ result: Result<OrgConfiguration, Error>) {
+            lock.lock()
+            let continuation = continuation
+            self.continuation = nil
+            lock.unlock()
+            continuation?.resume(returning: result)
+        }
     }
 
-    nonisolated private static func readConfiguration(
+    /// JavaScriptCore cannot be interrupted, so a script that does not finish keeps
+    /// its own low-priority thread. The configuration is reported as failed and
+    /// nothing else waits for it.
+    nonisolated private static func evaluateConfiguration(
+        _ source: String
+    ) async -> Result<OrgConfiguration, Error> {
+        await withCheckedContinuation { continuation in
+            let first = FirstResult(continuation)
+            let thread = Thread {
+                first.resume(Result { try OrgConfiguration.evaluate(source) })
+            }
+            thread.qualityOfService = .utility
+            thread.start()
+            DispatchQueue.global().asyncAfter(deadline: .now() + configurationTimeLimit) {
+                first.resume(.failure(OrgConfiguration.ConfigurationError(
+                    message: "init.org didn’t finish within \(Int(configurationTimeLimit)) seconds, "
+                        + "so its settings weren’t applied."
+                )))
+            }
+        }
+    }
+
+    /// The text of `init.org`, or nil when it is the same as `previousSource`.
+    nonisolated private static func readConfigurationSource(
         in folder: URL, previousSource: String?
-    ) throws -> ConfigurationUpdate? {
+    ) throws -> String? {
         let url = folder.appendingPathComponent("init.org")
         var coordinationError: NSError?
         var contents: Result<String, Error> = .success("")
@@ -359,12 +411,7 @@ final class FolderFileStore {
         } catch CocoaError.fileReadNoSuchFile {
             source = ""
         }
-        guard source != previousSource else { return nil }
-        // Release file coordination before executing user code.
-        return ConfigurationUpdate(
-            source: source,
-            configuration: Result { try OrgConfiguration.evaluate(source) }
-        )
+        return source == previousSource ? nil : source
     }
 
     nonisolated private static func readFiles(
@@ -381,7 +428,7 @@ final class FolderFileStore {
             error: &coordinationError
         ) { coordinatedURL in
             do {
-                let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+                let keys: [URLResourceKey] = [.isRegularFileKey]
                 let urls = try FileManager.default.contentsOfDirectory(
                     at: coordinatedURL,
                     includingPropertiesForKeys: keys,
@@ -394,7 +441,7 @@ final class FolderFileStore {
                               values.isRegularFile == true else {
                             return nil
                         }
-                        return FileItem(url: url, isEmpty: values.fileSize == 0)
+                        return FileItem(url: url)
                     }
                     .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 result = .success(files)
@@ -494,7 +541,13 @@ final class FolderFileStore {
             error: &coordinationError
         ) { coordinatedURL in
             do {
-                try FileManager.default.removeItem(at: coordinatedURL)
+                do {
+                    // Recoverable: iCloud Drive keeps it in Recently Deleted.
+                    try FileManager.default.trashItem(at: coordinatedURL, resultingItemURL: nil)
+                } catch CocoaError.featureUnsupported {
+                    // A location with no trash can only delete outright.
+                    try FileManager.default.removeItem(at: coordinatedURL)
+                }
                 result = .success(())
             } catch {
                 result = .failure(.couldNotDeleteFile)

@@ -112,6 +112,8 @@ final class OrgConfigurationTests: XCTestCase {
         for source in [
             "config.setFeature('missing', false);",
             "config.setFeature('logDone', 'yes');",
+            "config.setFeature('checkboxStyle', true);",
+            "config.setFeature('constructor', true);",
             "config.setFeature(1, true);"
         ] {
             XCTAssertThrowsError(try OrgConfiguration.evaluate(

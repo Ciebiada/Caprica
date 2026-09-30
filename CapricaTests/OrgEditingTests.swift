@@ -7,7 +7,7 @@ final class OrgEditingTests: XCTestCase {
     func testTargetRenderingRefreshesAfterTrailingSpaceAndBackspace() async throws {
         let url = try makeTemporaryFile(contents: "<<link>>")
         defer { try? FileManager.default.removeItem(at: url) }
-        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        let controller = FileViewController(file: .init(url: url))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
@@ -52,7 +52,7 @@ final class OrgEditingTests: XCTestCase {
         let source = "* Parent\nBody\n** Child\nChild body\n* Peer"
         let url = try makeTemporaryFile(contents: source)
         defer { try? FileManager.default.removeItem(at: url) }
-        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        let controller = FileViewController(file: .init(url: url))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap {
             $0 as? UIWindowScene
         }.first)
@@ -233,7 +233,7 @@ final class OrgEditingTests: XCTestCase {
         defer { window.isHidden = true }
 
         for url in [foldedURL, otherURL, foldedURL] {
-            let controller = FileViewController(file: .init(url: url, isEmpty: false))
+            let controller = FileViewController(file: .init(url: url))
             navigation.pushViewController(controller, animated: false)
             let textView = controller.textView
             let loaded = await eventually { textView.isEditable }
@@ -291,7 +291,7 @@ final class OrgEditingTests: XCTestCase {
         let initialText = "* Heading\n" + String(repeating: "Body line\n", count: 80) + "* Peer\nEnd"
         let url = try makeTemporaryFile(contents: initialText)
         defer { try? FileManager.default.removeItem(at: url) }
-        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        let controller = FileViewController(file: .init(url: url))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
@@ -397,7 +397,7 @@ final class OrgEditingTests: XCTestCase {
         let initialText = "* First\nBody\n* Second\nSecond body"
         let url = try makeTemporaryFile(contents: initialText)
         defer { try? FileManager.default.removeItem(at: url) }
-        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        let controller = FileViewController(file: .init(url: url))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
@@ -444,7 +444,7 @@ final class OrgEditingTests: XCTestCase {
         let text = "* Heading\nBody"
         let url = try makeTemporaryFile(contents: text)
         defer { try? FileManager.default.removeItem(at: url) }
-        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        let controller = FileViewController(file: .init(url: url))
         controller.loadViewIfNeeded()
         let textView = controller.textView
         textView.text = text
@@ -476,17 +476,14 @@ final class OrgEditingTests: XCTestCase {
     func testTappingCheckboxStateTogglesItAndPreservesSelection() throws {
         let selection = NSRange(location: 10, length: 0)
         let cases = [
-            ("- [ ] Open", 2, "- [X] Open"),
-            ("- [X] Done", 4, "- [ ] Done"),
-            ("- [x] Done", 3, "- [ ] Done"),
-            ("- [-] Partial", 2, "- [ ] Partial")
+            ("- [ ] Open", "- [X] Open"),
+            ("- [X] Done", "- [ ] Done"),
+            ("- [x] Done", "- [ ] Done"),
+            ("- [-] Partial", "- [ ] Partial")
         ]
 
-        for (text, location, expected) in cases {
-            let markerRange = try XCTUnwrap(OrgEditing.checkboxMarkerRange(
-                in: text as NSString,
-                containing: location
-            ))
+        for (text, expected) in cases {
+            let markerRange = try XCTUnwrap(OrgEditing.checkboxMarkerRange(inLine: text))
             let edit = OrgEditing.checkboxToggleEdit(
                 in: text as NSString,
                 markerRange: markerRange,
@@ -495,6 +492,41 @@ final class OrgEditingTests: XCTestCase {
             XCTAssertEqual(applying(edit, to: text), expected)
             XCTAssertEqual(edit.selectedRange, selection)
         }
+    }
+
+    func testShortcutsLeaveSourceBlocksAndTheirDelimitersAlone() throws {
+        func edit(_ text: String, replacing range: NSRange? = nil, with replacement: String) -> OrgEditing.Edit? {
+            OrgEditing.edit(
+                in: text as NSString,
+                selectedRange: range ?? caret(atEndOf: text),
+                replacementText: replacement
+            )
+        }
+        func pending(_ text: String) -> OrgEditing.Edit? {
+            OrgEditing.pendingShortcutEdit(
+                in: text as NSString, selectedRange: caret(atEndOf: text), replacementText: "x"
+            )
+        }
+
+        for prefix in ["", "#+end_src\n", "#+begin_quote\n"] {
+            XCTAssertNotNil(edit(prefix + "- foo", with: "\n"), "control: \(prefix.debugDescription)")
+        }
+        XCTAssertNotNil(pending(""))
+
+        let insideSource = "#+begin_src\n"
+        XCTAssertNil(edit(insideSource + "- foo", with: "\n"), "Return must not continue a list in code")
+        XCTAssertNil(edit(insideSource + "* foo", with: "\n"))
+        XCTAssertNil(edit(insideSource + "x", with: " "), "x plus space must not open a checkbox in code")
+        XCTAssertNil(pending(insideSource))
+        let checkbox = insideSource + "- [ ] "
+        XCTAssertNil(edit(
+            checkbox,
+            replacing: NSRange(location: checkbox.utf16.count - 1, length: 1),
+            with: ""
+        ), "Backspace must not take a whole prefix in code")
+
+        // Prose after the block is prose again.
+        XCTAssertNotNil(edit("#+begin_src\ncode\n#+end_src\n- foo", with: "\n"))
     }
 
     func testReturnContinuesSupportedMarkersAndIndentation() throws {
@@ -1250,7 +1282,7 @@ final class OrgEditingTests: XCTestCase {
         let url = try makeTemporaryFile(contents: "")
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        let controller = FileViewController(file: .init(url: url))
         controller.loadViewIfNeeded()
         let textView = controller.textView
         let document = try XCTUnwrap(controller.document)
@@ -1281,7 +1313,7 @@ final class OrgEditingTests: XCTestCase {
         let url = try makeTemporaryFile(contents: "Contents")
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let controller = FileViewController(file: .init(url: url, isEmpty: false))
+        let controller = FileViewController(file: .init(url: url))
         let parent = UIViewController()
         parent.addChild(controller)
         controller.didMove(toParent: parent)
@@ -1299,11 +1331,11 @@ final class OrgEditingTests: XCTestCase {
         XCTAssertTrue(didCloseAfterOpening)
     }
 
-    func testKnownEmptyFileRequestsFocusOnFirstAppearance() async throws {
+    func testEmptyFileRequestsFocusWhenItFinishesOpening() async throws {
         let url = try makeTemporaryFile(contents: "")
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let controller = FileViewController(file: .init(url: url, isEmpty: true))
+        let controller = FileViewController(file: .init(url: url))
         let windowScene = try XCTUnwrap(
             UIApplication.shared.connectedScenes.first as? UIWindowScene
         )
@@ -1324,27 +1356,27 @@ final class OrgEditingTests: XCTestCase {
         XCTAssertTrue(didClose)
     }
 
-    func testTypingBeforeKnownEmptyFileFinishesOpeningIsPreserved() async throws {
+    func testSavingWritesTheEditorsTextWithoutItBeingCopiedIntoTheDocument() async throws {
         let url = try makeTemporaryFile(contents: "")
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let controller = FileViewController(file: .init(url: url, isEmpty: true))
+        let controller = FileViewController(file: .init(url: url))
         controller.loadViewIfNeeded()
         let textView = controller.textView
         let document = try XCTUnwrap(controller.document)
+        let didLoad = await eventually { textView.isEditable }
+        XCTAssertTrue(didLoad)
 
-        XCTAssertTrue(textView.isEditable)
-        textView.text = "x"
-        controller.textViewDidChange(textView)
-
-        let didRecordChange = await eventually { document.hasUnsavedChanges }
-        XCTAssertTrue(didRecordChange)
+        type("x", in: controller, textView: textView, grouped: true)
         XCTAssertEqual(textView.text, "x")
-        XCTAssertEqual(document.text, "x")
-        XCTAssertTrue(document.hasUnsavedChanges)
+
+        let saved = try XCTUnwrap(document.contents(forType: "org") as? Data)
+        XCTAssertEqual(String(decoding: saved, as: UTF8.self), "x")
+        XCTAssertEqual(document.loadedText, "", "keystrokes must not copy the text into the document")
 
         let closeSucceeded = await document.close()
         XCTAssertTrue(closeSucceeded)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "x", "closing must save the editor's text")
     }
 
     /// Feeds one character through the delegate and asserts the editor intercepted it.
@@ -1438,8 +1470,7 @@ final class OrgEditingTests: XCTestCase {
         initialText: String
     ) throws -> (FileViewController, UITextView, UndoManager) {
         let controller = FileViewController(file: .init(
-            url: URL(fileURLWithPath: "/tmp/OrgEditingTests.org"),
-            isEmpty: false
+            url: URL(fileURLWithPath: "/tmp/OrgEditingTests.org")
         ))
         let textView = controller.textView
         textView.delegate = controller

@@ -5,7 +5,6 @@ final class OrgTextView: UITextView {
     var willLayout: (() -> Void)?
     var didLayout: (() -> Void)?
     var preservesExpandedSection = false
-    var revealSourceCaret: (() -> Void)?
     var selectionForAction: ((NSRange) -> NSRange)?
     var deleteSelectionForCut: ((NSRange) -> Void)?
     private(set) var isMovingFloatingCursor = false
@@ -47,21 +46,7 @@ final class OrgTextView: UITextView {
 
     override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
         guard !preservesExpandedSection else { return }
-        revealSourceCaret?()
-        var verticalRect = rect
-        verticalRect.origin.x = 0
-        verticalRect.size.width = bounds.width
-        super.scrollRectToVisible(verticalRect, animated: animated)
-    }
-
-    override var contentOffset: CGPoint {
-        get { super.contentOffset }
-        set { super.contentOffset = CGPoint(x: 0, y: newValue.y) }
-    }
-
-    override var contentSize: CGSize {
-        get { super.contentSize }
-        set { super.contentSize = CGSize(width: bounds.width, height: newValue.height) }
+        super.scrollRectToVisible(rect, animated: animated)
     }
 
     override func layoutSubviews() {

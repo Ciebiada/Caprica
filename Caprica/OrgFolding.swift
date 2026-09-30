@@ -110,24 +110,6 @@ enum OrgFolding {
             }
             return children
         }
-
-        func indices(intersecting range: NSRange) -> Range<Int> {
-            var lower = 0
-            var upper = headings.count
-            while lower < upper {
-                let middle = lower + (upper - lower) / 2
-                if NSMaxRange(headings[middle].lineRange) <= range.location {
-                    lower = middle + 1
-                } else {
-                    upper = middle
-                }
-            }
-            var end = lower
-            while end < headings.count, headings[end].lineRange.location < NSMaxRange(range) {
-                end += 1
-            }
-            return lower..<end
-        }
     }
 
     private enum DirectiveVisibility {
@@ -592,20 +574,6 @@ enum OrgFolding {
             ).first {
                 NSMaxRange($0.contentRange) == location
                     && $0.markerRange.length == level
-            }
-        }
-
-        func visibleFoldableHeadings(
-            in string: NSString,
-            blockStateCache: OrgBlockParser.Cache,
-            intersecting range: NSRange? = nil
-        ) -> [Heading] {
-            let outline = outline(in: string, blockStateCache: blockStateCache)
-            let indices = range.map { outline.indices(intersecting: $0) } ?? outline.headings.indices
-            return indices.compactMap { index in
-                let lineRange = outline.headings[index].lineRange
-                guard !isHidden(lineRange.location) else { return nil }
-                return OrgFolding.heading(at: index, in: outline, string: string)
             }
         }
 

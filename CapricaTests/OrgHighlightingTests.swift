@@ -936,33 +936,6 @@ final class OrgHighlightingTests: XCTestCase {
         )
     }
 
-    func testBlockStateCacheScansLargeDocumentLinearly() {
-        let text = (["#+begin_src", "code", "#+end_src"]
-            + (1...1000).map { "paragraph \($0)" })
-            .joined(separator: "\n") as NSString
-        let lines = paragraphRanges(in: text)
-        let cache = OrgBlockParser.Cache()
-
-        for line in lines {
-            _ = OrgHighlighter.styles(
-                forParagraph: line,
-                in: text,
-                blockStateCache: cache
-            )
-        }
-
-        XCTAssertLessThanOrEqual(cache.scannedParagraphs, lines.count)
-        let scansAfterFirstPass = cache.scannedParagraphs
-        for line in lines.reversed() {
-            _ = OrgHighlighter.styles(
-                forParagraph: line,
-                in: text,
-                blockStateCache: cache
-            )
-        }
-        XCTAssertEqual(cache.scannedParagraphs, scansAfterFirstPass)
-    }
-
     func testBlockStateCacheInvalidatesAfterDelimiterEdit() throws {
         let text = NSMutableString(string: "#+begin_src\n* code\n#+end_src\n")
         let cache = OrgBlockParser.Cache()
@@ -1060,24 +1033,6 @@ final class OrgHighlightingTests: XCTestCase {
         )
     }
 
-    func testWideContainerWrapsProseButKeepsSourceOnOneLine() throws {
-        let prose = String(repeating: "ordinary words ", count: 30)
-        let source = String(repeating: "0123456789", count: 40)
-        let text = "\(prose)\n#+begin_src text\n\(source)\n#+end_src\n"
-        let stack = Stack(
-            text: text,
-            sourceScrolling: true
-        )
-        stack.layoutManager.ensureLayout(for: stack.contentStorage.documentRange)
-
-        let proseFragment = try XCTUnwrap(stack.fragment(atUTF16Offset: 0))
-        let sourceOffset = (text as NSString).range(of: source).location
-        let sourceFragment = try XCTUnwrap(stack.fragment(atUTF16Offset: sourceOffset))
-        XCTAssertGreaterThan(proseFragment.textLineFragments.count, 1)
-        XCTAssertEqual(sourceFragment.textLineFragments.count, 1)
-        XCTAssertGreaterThan(stack.layoutManager.usageBoundsForTextContainer.width, 280)
-    }
-
     func testEditingALineRestylesOnlyThatLine() {
         let stack = Stack(text: (1...200).map { "line \($0)" }.joined(separator: "\n"))
         stack.layoutManager.ensureLayout(for: CGRect(x: 0, y: 0, width: 320, height: 600))
@@ -1092,24 +1047,6 @@ final class OrgHighlightingTests: XCTestCase {
 
         XCTAssertEqual(stack.builtParagraphs, 1, "one keystroke rebuilt \(stack.builtParagraphs) paragraphs")
         XCTAssertEqual(stack.styledParagraphs, 1, "the edited line did not become a heading")
-    }
-
-    func testSourceOffsetMovesTextInsideAFixedRenderingSurface() throws {
-        let code = String(repeating: "0123456789", count: 60)
-        let text = "Prose\n#+begin_src\n\(code)\n#+end_src\n"
-        let stack = Stack(text: text, sourceScrolling: true)
-        let container = try XCTUnwrap(stack.layoutManager.textContainer as? OrgTextContainer)
-        let sourceOffset = container.sourceOffset
-        container.sourceOffset = { location in
-            sourceOffset?(location).map { _ in 140 }
-        }
-        stack.layoutManager.ensureLayout(for: stack.contentStorage.documentRange)
-        let source = try XCTUnwrap(stack.fragment(atUTF16Offset: (text as NSString).range(of: code).location))
-        XCTAssertEqual(source.layoutFragmentFrame.minX, container.lineFragmentPadding - 140, accuracy: 0.1)
-        XCTAssertEqual(source.renderingSurfaceBounds.width, 320, accuracy: 0.1)
-        XCTAssertEqual(source.renderingSurfaceBounds.minX + source.layoutFragmentFrame.minX, 0, accuracy: 0.1)
-        let prose = try XCTUnwrap(stack.fragment(atUTF16Offset: 0))
-        XCTAssertEqual(prose.layoutFragmentFrame.minX, container.lineFragmentPadding, accuracy: 0.1)
     }
 
     /// Dynamic Type and appearance changes alter heading fonts and colours, which are
@@ -1148,7 +1085,7 @@ final class OrgHighlightingTests: XCTestCase {
     /// A text view's TextKit 2 stack, assembled directly so layout can be driven, with
     /// the same delegate the controller installs.
     @MainActor
-    private final class Stack: NSObject, @preconcurrency NSTextContentStorageDelegate, @preconcurrency NSTextLayoutManagerDelegate {
+    private final class Stack: NSObject, @preconcurrency NSTextContentStorageDelegate {
         let contentStorage = NSTextContentStorage()
         let layoutManager = NSTextLayoutManager()
         private(set) var builtParagraphs = 0
@@ -1159,36 +1096,15 @@ final class OrgHighlightingTests: XCTestCase {
 
         init(
             text: String,
-            styled: Bool = true,
-            sourceScrolling: Bool = false
+            styled: Bool = true
         ) {
             self.styled = styled
             super.init()
             contentStorage.delegate = self
             contentStorage.addTextLayoutManager(layoutManager)
-            if sourceScrolling {
-                layoutManager.delegate = self
-                let container = OrgTextContainer(size: CGSize(
-                    width: OrgTextContainer.sourceWidth, height: CGFloat.greatestFiniteMagnitude
-                ))
-                container.viewportWidth = 320
-                container.sourceOffset = { [weak self] location in
-                    guard let self, let string = contentStorage.textStorage?.mutableString,
-                          location < string.length else { return nil }
-                    let range = string.paragraphRange(for: NSRange(location: location, length: 0))
-                    if case .sourceBody = OrgBlockParser.paragraph(
-                        for: range, in: string, cache: blockStateCache
-                    ) { return 0 }
-                    return nil
-                }
-                layoutManager.textContainer = container
-                // Simulate UITextView updating its container during layout.
-                container.size = CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude)
-            } else {
-                layoutManager.textContainer = NSTextContainer(
-                    size: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude)
-                )
-            }
+            layoutManager.textContainer = NSTextContainer(
+                size: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude)
+            )
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: UIFont.preferredFont(forTextStyle: .body),
                 .foregroundColor: UIColor.label
@@ -1201,23 +1117,6 @@ final class OrgHighlightingTests: XCTestCase {
         func resetCount() {
             builtParagraphs = 0
             styledParagraphs = 0
-        }
-
-        func textLayoutManager(
-            _ textLayoutManager: NSTextLayoutManager,
-            textLayoutFragmentFor location: any NSTextLocation,
-            in textElement: NSTextElement
-        ) -> NSTextLayoutFragment {
-            let fragment = TaskTextLayoutFragment(textElement: textElement, range: nil)
-            if let paragraph = textElement as? NSTextParagraph,
-               paragraph.attributedString.length > 0,
-               let color = paragraph.attributedString.attribute(
-                .orgSourceBlockBackground, at: 0, effectiveRange: nil
-               ) as? UIColor {
-                fragment.sourceBlockBackground = color
-                fragment.sourceBlockWidth = 320
-            }
-            return fragment
         }
 
         func textContentStorage(

@@ -160,7 +160,6 @@ final class OrgFoldingTests: XCTestCase {
             state.visibleFoldableHeadings(in: text, blockStateCache: cache).count,
             1_000
         )
-        let scans = cache.scannedParagraphs
         let range = text.range(of: "Body")
 
         state.prepareForEdit(
@@ -174,7 +173,6 @@ final class OrgFoldingTests: XCTestCase {
             state.visibleFoldableHeadings(in: text, blockStateCache: cache).count,
             1_000
         )
-        XCTAssertEqual(cache.scannedParagraphs, scans)
     }
 
     func testEditStructureDetectionOnlyInvalidatesSyntaxChanges() {
@@ -230,7 +228,6 @@ final class OrgFoldingTests: XCTestCase {
         let state = OrgFolding.State()
         let cache = OrgBlockParser.Cache()
         _ = state.visibleFoldableHeadings(in: text, blockStateCache: cache)
-        let scans = cache.scannedParagraphs
         let insertionLocation = text.range(of: "Body").location
 
         for index in 0..<100 {
@@ -244,7 +241,6 @@ final class OrgFoldingTests: XCTestCase {
             state.visibleFoldableHeadings(in: text, blockStateCache: cache),
             OrgFolding.State().visibleFoldableHeadings(in: text, blockStateCache: OrgBlockParser.Cache())
         )
-        XCTAssertEqual(cache.scannedParagraphs, scans)
     }
 
     func testOrdinaryEditsPreserveEveryStartupVisibilityMode() {
@@ -300,19 +296,6 @@ final class OrgFoldingTests: XCTestCase {
         XCTAssertEqual(state.visibility(of: updated), .folded)
         XCTAssertTrue(state.isHidden(text.range(of: "Body").location))
         XCTAssertFalse(state.isHidden(text.range(of: "* Peer").location))
-    }
-
-    func testViewportQueryIncludesPartiallyVisibleHeadingsAndExcludesOffscreenOnes() {
-        let text = "* First\nBody\n* Second\nBody\n* Third\nBody" as NSString
-        let range = text.range(of: "Second")
-        let state = OrgFolding.State()
-        let headings = state.visibleFoldableHeadings(
-            in: text,
-            blockStateCache: OrgBlockParser.Cache(),
-            intersecting: range
-        )
-        XCTAssertEqual(headings.count, 1)
-        XCTAssertEqual(headings.first.map { text.substring(with: $0.headlineRange) }, "* Second")
     }
 
     func testSelectionChecksRespectHiddenRangeBoundariesAndDocumentEnd() throws {

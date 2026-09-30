@@ -97,23 +97,6 @@ enum OrgEditing {
             ? prefix.matchedText.utf16.count - start : 3)
     }
 
-    /// Finds the checkbox marker containing a UTF-16 document offset.
-    static func checkboxMarkerRange(
-        in string: NSString,
-        containing location: Int
-    ) -> NSRange? {
-        guard location >= 0, location < string.length else { return nil }
-        let lineRange = lineRange(in: string, containing: location)
-        guard let localRange = checkboxMarkerRange(inLine: string.substring(with: lineRange)) else {
-            return nil
-        }
-        let documentRange = NSRange(
-            location: lineRange.location + localRange.location,
-            length: localRange.length
-        )
-        return NSLocationInRange(location, documentRange) ? documentRange : nil
-    }
-
     /// Produces the single-character edit for tapping an empty or non-empty checkbox.
     static func checkboxToggleEdit(
         in string: NSString,
@@ -298,13 +281,31 @@ enum OrgEditing {
         return (line, prefix)
     }
 
+    /// Shortcuts serve prose. Source code and block delimiters keep exactly what is
+    /// typed, so a `- ` inside a code block is not a list to continue.
+    private static func allowsShortcuts(
+        at location: Int, in string: NSString, blockStateCache: OrgBlockParser.Cache
+    ) -> Bool {
+        guard location >= 0, location <= string.length else { return false }
+        switch OrgBlockParser.paragraph(
+            for: lineRange(in: string, containing: location), in: string, cache: blockStateCache
+        ) {
+        case .ordinary, .quoteBody: return true
+        case .sourceBody, .delimiter: return false
+        }
+    }
+
     static func edit(
         in string: NSString,
         selectedRange: NSRange,
         replacementText: String,
-        features: OrgFeatures = .default
+        features: OrgFeatures = .default,
+        blockStateCache: OrgBlockParser.Cache = OrgBlockParser.Cache()
     ) -> Edit? {
-        switch replacementText {
+        guard allowsShortcuts(
+            at: selectedRange.location, in: string, blockStateCache: blockStateCache
+        ) else { return nil }
+        return switch replacementText {
         case "\n": newlineEdit(in: string, selectedRange: selectedRange, features: features)
         case "": backspaceEdit(in: string, selectedRange: selectedRange, features: features)
         case " ": spaceEdit(in: string, selectedRange: selectedRange, features: features)
@@ -316,10 +317,12 @@ enum OrgEditing {
         in string: NSString,
         selectedRange: NSRange,
         replacementText: String,
-        features: OrgFeatures = .default
+        features: OrgFeatures = .default,
+        blockStateCache: OrgBlockParser.Cache = OrgBlockParser.Cache()
     ) -> Edit? {
         guard selectedRange.length == 0,
               shortcutMarkers(with: features).contains(replacementText),
+              allowsShortcuts(at: selectedRange.location, in: string, blockStateCache: blockStateCache),
               let line = LineContext(in: string, selectedRange: selectedRange) else {
             return nil
         }

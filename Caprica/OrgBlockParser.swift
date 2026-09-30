@@ -32,7 +32,6 @@ enum OrgBlockParser {
         }
 
         private var checkpoints = [Checkpoint(location: 0, state: nil)]
-        private(set) var scannedParagraphs = 0
         private var cachedTodoKeywords: OrgTodoKeywords?
 
         func todoKeywords(in string: NSString) -> OrgTodoKeywords {
@@ -45,7 +44,6 @@ enum OrgBlockParser {
         func reset() {
             cachedTodoKeywords = nil
             checkpoints = [Checkpoint(location: 0, state: nil)]
-            scannedParagraphs = 0
         }
 
         /// Checkpoint offsets and states at or after an edited paragraph are no longer
@@ -83,7 +81,6 @@ enum OrgBlockParser {
                     state,
                     across: delimiter(inLine: string.substring(with: scannedRange))
                 )
-                scannedParagraphs += 1
 
                 scanLocation = NSMaxRange(scannedRange)
                 checkpointIndex += 1

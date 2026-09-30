@@ -8,7 +8,7 @@ import Foundation
 /// Editing and presentation settings configurable through `init.org`.
 ///
 /// Every feature is enabled by default and can be changed by init.org.
-nonisolated struct OrgFeatures: Equatable, Sendable {
+nonisolated struct OrgFeatures: Equatable, Sendable, Codable {
     /// Return continuing or outdenting a prefix, Backspace taking a whole one, and a
     /// typed marker nesting or replacing the one already there.
     var prefixShortcuts = true
@@ -34,7 +34,7 @@ nonisolated struct OrgFeatures: Equatable, Sendable {
     /// Render Org checkbox markers with native SF Symbols, preserving the source text.
     var nativeCheckboxes = true
 
-    enum CheckboxStyle: String, CaseIterable, Sendable {
+    enum CheckboxStyle: String, CaseIterable, Sendable, Codable {
         case squareFilled = "square-filled"
         case square
         case circleFilled = "circle-filled"
