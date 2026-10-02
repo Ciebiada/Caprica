@@ -82,11 +82,13 @@ final class OrgConfigurationTests: XCTestCase {
         config.setFeature('prefixShortcuts', false);
         config.setFeature('hideEmphasisMarkers', false);
         config.setFeature('dragToReorder', false);
+        config.setFeature('animations', false);
         #+END_SRC
         """)
         XCTAssertFalse(result.features.prefixShortcuts)
         XCTAssertFalse(result.features.hideEmphasisMarkers)
         XCTAssertFalse(result.features.dragToReorder)
+        XCTAssertFalse(result.features.animations)
         XCTAssertTrue(result.features.checkboxShortcut)
     }
 

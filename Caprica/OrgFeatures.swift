@@ -31,6 +31,10 @@ nonisolated struct OrgFeatures: Equatable, Sendable, Codable {
     /// Long-press a line or heading to move it within the document.
     var dragToReorder = true
 
+    /// Play folding, task states and checkboxes as short transitions rather than
+    /// switching at once. Reduce Motion replaces their movement with a cross-fade.
+    var animations = true
+
     /// Render Org checkbox markers with native SF Symbols, preserving the source text.
     var nativeCheckboxes = true
 

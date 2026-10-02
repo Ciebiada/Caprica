@@ -80,6 +80,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
     private let blockStateCache = OrgBlockParser.Cache()
     private let foldState = OrgFolding.State()
     private var reorderInteraction: OrgReorderInteraction?
+    private(set) var layoutTransition: OrgLayoutTransition?
     private struct ExpandedSectionAnchor {
         let heading: OrgFolding.Heading
         let selection: NSRange
@@ -107,7 +108,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         button.translatesAutoresizingMaskIntoConstraints = false
         button.tintColor = .label
         button.addAction(UIAction { [weak self] _ in
-            self?.cycleFoldAtSelection()
+            self?.cycleFoldAtSelection(animated: true)
         }, for: .primaryActionTriggered)
         button.isHidden = true
         return button
@@ -121,7 +122,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         button.addAction(UIAction { [weak self] _ in
             guard let self, let edit = todoEditAtSelection() else { return }
             pendingShortcut = nil
-            apply(edit)
+            applyAnimated(edit)
         }, for: .primaryActionTriggered)
         button.isHidden = true
         return button
@@ -271,6 +272,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             textView.undoManager?.endUndoGrouping()
         }
         reorderInteraction = reorder
+        layoutTransition = OrgLayoutTransition(textView: textView)
         markerTapGestureRecognizer.delegate = self
         let textTapGestureRecognizers = (textView.gestureRecognizers ?? []).compactMap {
             $0 as? UITapGestureRecognizer
@@ -304,6 +306,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
     }
 
     private func refreshTheme() {
+        layoutTransition?.cancel()
         let selection = textView.selectedRange
         view.backgroundColor = OrgTheme.backgroundColor
         textView.backgroundColor = OrgTheme.backgroundColor
@@ -481,7 +484,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         let point = gestureRecognizer.location(in: textView)
         if let heading = foldMarkerHeading(at: point) {
             pendingShortcut = nil
-            toggleFold(heading)
+            toggleFold(heading, animated: true)
         } else if let link = link(at: point) {
             followLink(link.destination)
         } else if let markerRange = checkboxMarkerRange(at: point) {
@@ -491,16 +494,26 @@ final class FileViewController: UIViewController, UITextViewDelegate,
                 markerRange: markerRange,
                 selectedRange: textView.selectedRange
             )
-            apply(edit)
-            if edit.replacement == "X" {
+            let checks = edit.replacement == "X"
+            applyAnimated(edit, emphasizing: checks ? markerRange : nil)
+            if checks {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
         }
     }
 
+    /// Whether a change the reader asked for by tapping should be played rather
+    /// than applied at once.
+    private var animatesChanges: Bool {
+        features.animations && viewIfLoaded?.window != nil && UIView.areAnimationsEnabled
+    }
+
     @discardableResult
-    func toggleFold(_ heading: OrgFolding.Heading) -> OrgFolding.Visibility {
+    func toggleFold(_ heading: OrgFolding.Heading, animated: Bool = false) -> OrgFolding.Visibility {
         releaseExpandedSectionAnchor()
+        let animated = animated && animatesChanges
+        let subtree = NSUnionRange(heading.lineRange, heading.contentRange)
+        let snapshot = animated ? layoutTransition?.snapshot(of: subtree) : nil
         let originalOffset = textView.contentOffset
         let visibility = foldState.cycle(
             heading,
@@ -544,15 +557,19 @@ final class FileViewController: UIViewController, UITextViewDelegate,
                 animated: false
             )
         }
+        if animated {
+            textView.layoutIfNeeded()
+            layoutTransition?.animate(from: snapshot, to: subtree)
+        }
         return visibility
     }
 
     /// Cycles the deepest heading containing the caret. A folded headline therefore
     /// offers expansion, while its revealed body continues to offer folding.
     @discardableResult
-    internal func cycleFoldAtSelection() -> OrgFolding.Visibility? {
+    internal func cycleFoldAtSelection(animated: Bool = false) -> OrgFolding.Visibility? {
         guard let heading = headingAtSelection() else { return nil }
-        return toggleFold(heading)
+        return toggleFold(heading, animated: animated)
     }
 
     private func headingAtSelection() -> OrgFolding.Heading? {
@@ -1098,10 +1115,12 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         let width = textViewportWidth
         guard abs(width - laidOutViewportWidth) > 0.5 else { return }
         laidOutViewportWidth = width
+        layoutTransition?.cancel()
         invalidateHighlighting()
     }
 
     private func resetPresentationState() {
+        layoutTransition?.cancel()
         pendingTextChange = nil
         releaseExpandedSectionAnchor()
         blockStateCache.reset()
@@ -1309,6 +1328,24 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         return transaction
     }
 
+    /// Applies an edit made by tapping rather than typing, playing the change in the
+    /// lines it touches. `marker` is a range within them that pops as it changes.
+    private func applyAnimated(_ edit: OrgEditing.Edit, emphasizing marker: NSRange? = nil) {
+        guard animatesChanges else {
+            apply(edit)
+            return
+        }
+        let string = textView.textStorage.mutableString
+        let snapshot = layoutTransition?.snapshot(of: string.lineRange(for: edit.range))
+        apply(edit)
+        textView.layoutIfNeeded()
+        layoutTransition?.animate(
+            from: snapshot,
+            to: string.lineRange(for: edit.insertedRange),
+            emphasizing: marker.flatMap(textRange(for:)).map(textView.firstRect(for:))
+        )
+    }
+
     private func prepareTextChange(replacing range: NSRange, with replacement: String) {
         releaseExpandedSectionAnchor()
         let string = textView.textStorage.mutableString
@@ -1333,6 +1370,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         changeInLength delta: Int
     ) {
         guard editedMask.contains(.editedCharacters) else { return }
+        layoutTransition?.cancel()
         reorderInteraction?.textDidChange()
         releaseExpandedSectionAnchor()
         let pending = pendingTextChange
