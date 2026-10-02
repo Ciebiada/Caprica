@@ -62,6 +62,14 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             swipeActions.performsFirstActionWithFullSwipe = true
             return swipeActions
         }
+        // Like Messages, the first row has no top separator.
+        configuration.itemSeparatorHandler = { indexPath, sectionConfiguration in
+            var configuration = sectionConfiguration
+            if indexPath.item == 0 {
+                configuration.topSeparatorVisibility = .hidden
+            }
+            return configuration
+        }
         let layout = UICollectionViewCompositionalLayout.list(using: configuration)
         let collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.translatesAutoresizingMaskIntoConstraints = false
