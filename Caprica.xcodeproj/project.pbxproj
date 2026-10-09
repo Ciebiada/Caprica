@@ -6,19 +6,9 @@
 	objectVersion = 77;
 	objects = {
 
-/* Begin PBXContainerItemProxy section */
-		A1000000000000000000000A /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = 90E7E733303B05440014D976 /* Project object */;
-			proxyType = 1;
-			remoteGlobalIDString = 90E7E73A303B05440014D976;
-			remoteInfo = Caprica;
-		};
-/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		90E7E73B303B05440014D976 /* Caprica.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Caprica.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		A10000000000000000000001 /* CapricaTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CapricaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -55,13 +45,6 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		A10000000000000000000004 /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -78,7 +61,6 @@
 			isa = PBXGroup;
 			children = (
 				90E7E73B303B05440014D976 /* Caprica.app */,
-				A10000000000000000000001 /* CapricaTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -108,29 +90,6 @@
 			productReference = 90E7E73B303B05440014D976 /* Caprica.app */;
 			productType = "com.apple.product-type.application";
 		};
-		A10000000000000000000003 /* CapricaTests */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = A10000000000000000000009 /* Build configuration list for PBXNativeTarget "CapricaTests" */;
-			buildPhases = (
-				A10000000000000000000006 /* Sources */,
-				A10000000000000000000004 /* Frameworks */,
-				A10000000000000000000005 /* Resources */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-				A1000000000000000000000B /* PBXTargetDependency */,
-			);
-			fileSystemSynchronizedGroups = (
-				A10000000000000000000002 /* CapricaTests */,
-			);
-			name = CapricaTests;
-			packageProductDependencies = (
-			);
-			productName = CapricaTests;
-			productReference = A10000000000000000000001 /* CapricaTests.xctest */;
-			productType = "com.apple.product-type.bundle.unit-test";
-		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -143,10 +102,6 @@
 				TargetAttributes = {
 					90E7E73A303B05440014D976 = {
 						CreatedOnToolsVersion = 26.6;
-					};
-					A10000000000000000000003 = {
-						CreatedOnToolsVersion = 26.6;
-						TestTargetID = 90E7E73A303B05440014D976;
 					};
 				};
 			};
@@ -165,20 +120,12 @@
 			projectRoot = "";
 			targets = (
 				90E7E73A303B05440014D976 /* Caprica */,
-				A10000000000000000000003 /* CapricaTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		90E7E739303B05440014D976 /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		A10000000000000000000005 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -195,22 +142,8 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		A10000000000000000000006 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 /* End PBXSourcesBuildPhase section */
 
-/* Begin PBXTargetDependency section */
-		A1000000000000000000000B /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			target = 90E7E73A303B05440014D976 /* Caprica */;
-			targetProxy = A1000000000000000000000A /* PBXContainerItemProxy */;
-		};
-/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		90E7E74F303B05450014D976 /* Debug */ = {
@@ -398,36 +331,6 @@
 			};
 			name = Release;
 		};
-		A10000000000000000000007 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				BUNDLE_LOADER = "$(TEST_HOST)";
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.ciebiada.CapricaTests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 5.0;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Caprica.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Caprica";
-			};
-			name = Debug;
-		};
-		A10000000000000000000008 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				BUNDLE_LOADER = "$(TEST_HOST)";
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.ciebiada.CapricaTests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 5.0;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Caprica.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Caprica";
-			};
-			name = Release;
-		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -445,15 +348,6 @@
 			buildConfigurations = (
 				90E7E74F303B05450014D976 /* Debug */,
 				90E7E750303B05450014D976 /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
-		A10000000000000000000009 /* Build configuration list for PBXNativeTarget "CapricaTests" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				A10000000000000000000007 /* Debug */,
-				A10000000000000000000008 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

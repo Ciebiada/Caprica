@@ -7,7 +7,7 @@ DERIVED_DATA_PATH ?= /tmp/CapricaDeviceBuild
 APP_PATH := $(DERIVED_DATA_PATH)/Build/Products/$(CONFIGURATION)-iphoneos/Caprica.app
 BUNDLE_ID := com.ciebiada.Caprica
 
-.PHONY: deploy build-device install-device launch-device
+.PHONY: deploy build-device install-device launch-device test
 
 deploy: build-device install-device launch-device
 
@@ -31,3 +31,8 @@ launch-device:
 		--device $(DEVICE_ID) \
 		--terminate-existing \
 		$(BUNDLE_ID)
+
+# Unit tests build the UIKit-free Org logic as a macOS Swift package (see
+# Package.swift): no simulator, no app launch.
+test:
+	swift test

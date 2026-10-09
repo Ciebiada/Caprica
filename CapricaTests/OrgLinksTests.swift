@@ -1,5 +1,5 @@
 import XCTest
-import UIKit
+import Foundation
 @testable import Caprica
 
 @MainActor
@@ -29,59 +29,6 @@ final class OrgLinksTests: XCTestCase {
         let text = "#+BEGIN_SRC text\n<<Link>>\n* Link\n#+END_SRC\n# <<Link>>\n** Link\n" as NSString
         XCTAssertEqual(OrgLinks.destination(for: "Link", in: text, cache: .init()), text.range(of: "** Link").location)
     }
-
-    func testTargetTreatmentPersistsWhenMarkersAreVisible() {
-        let text = "<<Link>>"
-        for hideMarkers in [true, false] {
-            var features = OrgFeatures.default
-            features.hideEmphasisMarkers = hideMarkers
-            for selection: NSRange? in [nil, NSRange(location: 4, length: 0)] {
-                let styled = NSMutableAttributedString(string: text, attributes: OrgTheme.bodyAttributes)
-                let styles = OrgHighlighter.styles(
-                    inLine: text, features: features, selectedRange: selection
-                )
-                for style in styles { styled.addAttributes(style.attributes, range: style.range) }
-                XCTAssertTrue(styles.contains { $0.attributes[.orgTargetSymbol] != nil })
-                XCTAssertNotNil(styled.attribute(.orgTaskHighlight, at: 2, effectiveRange: nil))
-                for location in [0, 1, 6, 7] {
-                    XCTAssertEqual(
-                        styled.attribute(.foregroundColor, at: location, effectiveRange: nil) as? UIColor == .clear,
-                        hideMarkers && selection == nil
-                    )
-                }
-            }
-        }
-    }
-
-    func testDescribedLinkUnderlinesLabelAndHidesSyntax() {
-        let text = "[[Link][Display text]]"
-        let styled = NSMutableAttributedString(string: text, attributes: OrgTheme.bodyAttributes)
-        for style in OrgHighlighter.styles(inLine: text) {
-            styled.addAttributes(style.attributes, range: style.range)
-        }
-        XCTAssertEqual(styled.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor, .clear)
-        XCTAssertNotEqual(styled.attribute(.foregroundColor, at: 8, effectiveRange: nil) as? UIColor, .clear)
-        XCTAssertEqual(styled.attribute(.underlineStyle, at: 8, effectiveRange: nil) as? Int,
-                       NSUnderlineStyle.single.rawValue)
-    }
-
-    func testTargetMarkersUseTheSameSelectionBoundariesAsEmphasis() {
-        for markup in ["*Link*", "/Link/", "<<Link>>"] {
-            let text = "before\n\n\(markup) after\n" as NSString
-            let start = text.range(of: markup).location
-            let end = start + markup.utf16.count
-            let paragraph = text.paragraphRange(for: NSRange(location: start, length: 0))
-            for caret in [0, start - 1] + Array(start...end) + [end + 1] {
-                let styles = OrgHighlighter.styles(
-                    forParagraph: paragraph, in: text, blockStateCache: .init(),
-                    selectedRange: NSRange(location: caret, length: 0)
-                )
-                let hidden = styles.contains { $0.attributes[.foregroundColor] as? UIColor == .clear }
-                XCTAssertEqual(hidden, caret < start || caret > end, "\(markup), caret \(caret)")
-            }
-        }
-    }
-
 
     func testFollowingVisibleHeadingPreservesItsFold() throws {
         let text = "* Link\nbody\n** Child\nchild body\n" as NSString

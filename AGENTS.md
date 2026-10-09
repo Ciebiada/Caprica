@@ -12,6 +12,11 @@ The plan is to make the app configurable. It will be configurable through a cust
 ## iOS Simulator
 - Don't open the simulator until explicitly asked
 
+## Tests
+- Run unit tests with `make test` (`swift test`). `Package.swift` compiles the UIKit-free Org logic for macOS, so tests take seconds and never boot a simulator or launch the app.
+- Only test code that builds without UIKit. Never run tests on an iOS Simulator destination.
+- A new logic file must be added to the `sources` list in `Package.swift` to be testable.
+
 ## Physical iPhone
 - To reproduce Xcode's Run flow from Terminal, build the `Caprica` scheme for the connected device with `xcodebuild`, then install and launch the signed `.app` with `xcrun devicectl`. Keep the phone unlocked; this does not attach a debugger.
 

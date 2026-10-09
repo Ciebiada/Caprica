@@ -1,5 +1,5 @@
 import XCTest
-import UIKit
+import Foundation
 @testable import Caprica
 
 @MainActor
@@ -937,19 +937,4 @@ final class OrgFoldingTests: XCTestCase {
         XCTAssertFalse(OrgFolding.Visibility.subtree.showsFoldMarker)
     }
 
-    func testFoldedParagraphStyleIsInvisibleAndNearZeroHeight() throws {
-        let styles = OrgHighlighter.styles(
-            forParagraph: NSRange(location: 0, length: 5),
-            in: "Body\n" as NSString,
-            blockStateCache: OrgBlockParser.Cache(),
-            isFoldedContent: true
-        )
-        let style = try XCTUnwrap(styles.first)
-        XCTAssertEqual(style.attributes[.foregroundColor] as? UIColor, .clear)
-        XCTAssertLessThan((style.attributes[.font] as? UIFont)?.pointSize ?? 1, 0.1)
-        XCTAssertLessThan(
-            (style.attributes[.paragraphStyle] as? NSParagraphStyle)?.maximumLineHeight ?? 1,
-            0.1
-        )
-    }
 }
