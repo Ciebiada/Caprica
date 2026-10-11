@@ -124,21 +124,13 @@ enum OrgTheme {
     static var doneHeadingColor: UIColor { current.doneHeadingColor }
     static var todoColor: UIColor { current.todoColor }
     static var doneColor: UIColor { current.doneColor }
-    static var todoHighlightColor: UIColor { current.todoHighlightColor }
-    static var doneHighlightColor: UIColor { current.doneHighlightColor }
     static var inlineCodeColor: UIColor { current.inlineCodeColor }
-    static var verbatimBackgroundColor: UIColor { current.verbatimBackgroundColor }
     static var planningKeywordColor: UIColor { current.planningKeywordColor }
-    // Org Modern's date/time faces.
-    static var activeDateColor: UIColor { dynamicColor(light: 0x000000, dark: 0xFFFFFF) }
-    static var activeDateHighlightColor: UIColor { dynamicColor(light: 0xE5E5E5, dark: 0x333333) }
-    static var activeTimeColor: UIColor { dynamicColor(light: 0xFFFFFF, dark: 0x000000) }
-    static var activeTimeHighlightColor: UIColor { dynamicColor(light: 0x595959, dark: 0xBFBFBF) }
-    static var inactiveDateColor: UIColor { dynamicColor(light: 0x4D4D4D, dark: 0xB3B3B3) }
-    static var inactiveDateHighlightColor: UIColor { dynamicColor(light: 0xE5E5E5, dark: 0x333333) }
-    static var inactiveTimeColor: UIColor { dynamicColor(light: 0xF2F2F2, dark: 0x0D0D0D) }
-    static var inactiveTimeHighlightColor: UIColor { dynamicColor(light: 0x7F7F7F, dark: 0x7F7F7F) }
-    static var searchHighlightColor: UIColor { UIColor.systemYellow.withAlphaComponent(0.4) }
+    static var activeTimestampColor: UIColor { .label }
+    static var inactiveTimestampColor: UIColor { .secondaryLabel }
+    static var searchHighlightColor: UIColor {
+        highlightBackground(for: .systemYellow, opacity: strongHighlightOpacity)
+    }
     /// Force text presentation rather than emoji, including the label separator.
     static var targetMarker: NSAttributedString {
         NSAttributedString(string: "↪\u{FE0E} ", attributes: [
@@ -146,7 +138,20 @@ enum OrgTheme {
         ])
     }
 
-    nonisolated static let taskHighlightHorizontalPadding: CGFloat = 5
+    /// Highlights extend this far into the neighbouring spaces, as in Notes,
+    /// so they need no extra advance in the text layout.
+    nonisolated static let highlightHorizontalPadding: CGFloat = 2
+    nonisolated static let highlightCornerRadius: CGFloat = 5
+    nonisolated static let strongHighlightOpacity: CGFloat = 0.4
+
+    /// Highlights are drawn as a faint wash of their text color, like Notes.
+    static func highlightBackground(for tint: UIColor, opacity: CGFloat = 0.2) -> UIColor {
+        UIColor { traits in
+            let resolved = tint.resolvedColor(with: traits)
+            return resolved.withAlphaComponent(resolved.cgColor.alpha * opacity)
+        }
+    }
+
     static var taskKeywordFont: UIFont {
         .systemFont(ofSize: bodyFont.pointSize, weight: .semibold)
     }
@@ -161,10 +166,7 @@ enum OrgTheme {
         let doneHeadingColor: UIColor
         let todoColor: UIColor
         let doneColor: UIColor
-        let todoHighlightColor: UIColor
-        let doneHighlightColor: UIColor
         let inlineCodeColor: UIColor
-        let verbatimBackgroundColor: UIColor
         let planningKeywordColor: UIColor
 
         static let gruvbox = Palette(
@@ -179,12 +181,9 @@ enum OrgTheme {
             sourceBlockBackgroundColor: dynamicColor(light: 0xEBDBB2, dark: 0x3C3836),
             sourceBlockTextColor: UIColor.label.withAlphaComponent(0.8),
             doneHeadingColor: dynamicColor(light: 0x665C54, dark: 0x7C6F64),
-            todoColor: dynamicColor(light: 0xFBF1C7, dark: 0x282828),
-            doneColor: dynamicColor(light: 0x000000, dark: 0xFFFFFF),
-            todoHighlightColor: dynamicColor(light: 0x79740E, dark: 0xB8BB26),
-            doneHighlightColor: dynamicColor(light: 0xE5E5E5, dark: 0x333333),
+            todoColor: dynamicColor(light: 0x79740E, dark: 0xB8BB26),
+            doneColor: dynamicColor(light: 0x7C6F64, dark: 0xA89984),
             inlineCodeColor: dynamicColor(light: 0x427B58, dark: 0x8EC07C),
-            verbatimBackgroundColor: .clear,
             planningKeywordColor: dynamicColor(light: 0x8839EF, dark: 0xCBA6F7)
         )
 
@@ -201,12 +200,9 @@ enum OrgTheme {
             sourceBlockBackgroundColor: .secondarySystemBackground,
             sourceBlockTextColor: UIColor.label.withAlphaComponent(0.8),
             doneHeadingColor: .secondaryLabel,
-            todoColor: .systemBackground,
-            doneColor: .label,
-            todoHighlightColor: dynamicColor(light: 0x8A951C, dark: 0xC6D156),
-            doneHighlightColor: .systemGray5,
+            todoColor: dynamicColor(light: 0x8A951C, dark: 0xC6D156),
+            doneColor: .secondaryLabel,
             inlineCodeColor: dynamicColor(light: 0x019FCC, dark: 0x36D8FF),
-            verbatimBackgroundColor: .clear,
             planningKeywordColor: .secondaryLabel
         )
 
@@ -230,12 +226,9 @@ enum OrgTheme {
             sourceBlockBackgroundColor: dynamicColor(light: 0xE6E9EF, dark: 0x181825),
             sourceBlockTextColor: dynamicColor(light: 0x40A02B, dark: 0xA6E3A1),
             doneHeadingColor: dynamicColor(light: 0x9CA0B0, dark: 0x6C7086),
-            todoColor: dynamicColor(light: 0xEFF1F5, dark: 0x000000),
-            doneColor: dynamicColor(light: 0x4C4F69, dark: 0xCDD6F4),
-            todoHighlightColor: dynamicColor(light: 0xFE640B, dark: 0xFAB387),
-            doneHighlightColor: dynamicColor(light: 0xCCD0DA, dark: 0x313244),
+            todoColor: dynamicColor(light: 0xFE640B, dark: 0xFAB387),
+            doneColor: dynamicColor(light: 0x7C7F93, dark: 0x9399B2),
             inlineCodeColor: dynamicColor(light: 0x40A02B, dark: 0xA6E3A1),
-            verbatimBackgroundColor: dynamicColor(light: 0xE6E9EF, dark: 0x010101),
             planningKeywordColor: dynamicColor(light: 0x8839EF, dark: 0xCBA6F7)
         )
     }

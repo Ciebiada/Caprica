@@ -7,11 +7,12 @@ import UIKit
 
 extension NSAttributedString.Key {
     static let orgTargetSymbol = NSAttributedString.Key("orgTargetSymbol")
-    static let orgHighlightIncludesLeadingKern = NSAttributedString.Key("orgHighlightIncludesLeadingKern")
     static let orgListMarkerSymbol = NSAttributedString.Key("orgListMarkerSymbol")
-    static let orgTaskHighlight = NSAttributedString.Key("orgTaskHighlight")
-    /// A plain text highlight that covers exactly the marked characters, with none
-    /// of the padding task highlights have.
+    /// The background color of a rounded, Notes-style highlight.
+    static let orgHighlight = NSAttributedString.Key("orgHighlight")
+    /// The `UIRectCorner` raw value of the corners a highlight rounds. Joined
+    /// highlights leave their shared edges square and unpadded. Defaults to all.
+    static let orgHighlightCorners = NSAttributedString.Key("orgHighlightCorners")
     static let orgSearchHighlight = NSAttributedString.Key("orgSearchHighlight")
     static let orgSourceBlockBackground = NSAttributedString.Key("orgSourceBlockBackground")
 }
@@ -44,7 +45,7 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
         // Adjacent layout fragments can land on fractional device pixels. A
         // one-pixel overlap prevents their separately drawn fills from exposing an
         // antialiased seam; applying it to both edges keeps the outer padding even.
-        let pixelOverlap = 1 / max(UITraitCollection.current.displayScale, 1)
+        let pixelOverlap = 1 / Self.displayScale
         let top = first.typographicBounds.minY - halfSpacing - pixelOverlap
         let bottom = last.typographicBounds.maxY + halfSpacing + pixelOverlap
         return CGRect(
@@ -80,34 +81,39 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
     override func draw(at point: CGPoint, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
-        func fill(_ rect: CGRect, with color: UIColor) {
+        func fill(_ rect: CGRect, with color: UIColor, corners: UIRectCorner = [], cornerRadius: CGFloat = 0) {
             context.saveGState()
             context.setFillColor(color.cgColor)
-            context.fill(rect.offsetBy(dx: point.x, dy: point.y))
+            let rect = rect.offsetBy(dx: point.x, dy: point.y)
+            if corners.isEmpty || cornerRadius == 0 {
+                context.fill(rect)
+            } else {
+                context.addPath(UIBezierPath(
+                    roundedRect: rect,
+                    byRoundingCorners: corners,
+                    cornerRadii: CGSize(width: cornerRadius, height: cornerRadius)
+                ).cgPath)
+                context.fillPath()
+            }
             context.restoreGState()
         }
         if let color = sourceBlockBackground, let rect = sourceBlockRect {
             fill(rect, with: color)
         }
         for line in textLineFragments {
-            line.attributedString.enumerateAttribute(
-                .orgSearchHighlight, in: line.characterRange
-            ) { value, range, _ in
-                guard let color = value as? UIColor else { return }
-                fill(Self.highlightRect(for: range, in: line, padding: 0), with: color)
-            }
-            let attributedString = line.attributedString
-            attributedString.enumerateAttribute(
-                .orgTaskHighlight,
-                in: line.characterRange
-            ) { value, range, _ in
-                guard let color = value as? UIColor else { return }
-                let includesLeadingKern = attributedString.attribute(
-                    .orgHighlightIncludesLeadingKern, at: range.location, effectiveRange: nil
-                ) as? Bool == true
-                fill(Self.highlightRect(
-                    for: range, in: line, includesLeadingKern: includesLeadingKern
-                ), with: color)
+            for key in [NSAttributedString.Key.orgHighlight, .orgSearchHighlight] {
+                line.attributedString.enumerateAttribute(key, in: line.characterRange) { value, range, _ in
+                    guard let color = value as? UIColor else { return }
+                    let corners = (line.attributedString.attribute(
+                        .orgHighlightCorners, at: range.location, effectiveRange: nil
+                    ) as? UInt).map(UIRectCorner.init) ?? .allCorners
+                    fill(
+                        Self.highlightRect(for: range, in: line, corners: corners),
+                        with: color,
+                        corners: corners,
+                        cornerRadius: OrgTheme.highlightCornerRadius
+                    )
+                }
             }
         }
         super.draw(at: point, in: context)
@@ -144,10 +150,8 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
                         .kern, at: range.location, effectiveRange: nil
                     ) as? NSNumber)?.doubleValue ?? 0
                     // TextKit splits extra kerning across the insertion point.
-                    // Back up by half to reach the preceding glyph's visual edge,
-                    // then leave the chip's normal padding before the icon.
-                    start = line.locationForCharacter(at: NSMaxRange(range)).x
-                        - kern / 2 + OrgTheme.taskHighlightHorizontalPadding
+                    // Back up by half to reach the preceding glyph's visual edge.
+                    start = line.locationForCharacter(at: NSMaxRange(range)).x - kern / 2
                 } else {
                     let precedingKern = range.location > line.characterRange.location
                         ? (line.attributedString.attribute(
@@ -172,10 +176,10 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
         }
     }
 
+    private static var displayScale: CGFloat { max(UITraitCollection.current.displayScale, 1) }
+
     static func highlightRect(
-        for range: NSRange, in line: NSTextLineFragment,
-        includesLeadingKern: Bool = false,
-        padding: CGFloat = OrgTheme.taskHighlightHorizontalPadding
+        for range: NSRange, in line: NSTextLineFragment, corners: UIRectCorner
     ) -> CGRect {
         func kern(at location: Int) -> CGFloat {
             guard NSLocationInRange(location, line.characterRange) else { return 0 }
@@ -186,19 +190,32 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
 
         // TextKit puts the insertion position halfway through the preceding
         // character's extra kerning. Recover the glyph edges before adding padding.
-        let leadingKern = kern(at: range.location - 1)
-        let start = line.locationForCharacter(at: range.location).x
-            + (includesLeadingKern
-                ? -leadingKern / 2 + padding
-                : leadingKern / 2)
-        let end = line.locationForCharacter(at: NSMaxRange(range)).x - kern(at: NSMaxRange(range) - 1) / 2
         let bounds = line.typographicBounds
-        return CGRect(
-            x: bounds.minX + start,
-            y: bounds.minY,
-            width: end - start,
-            height: bounds.height
-        ).insetBy(dx: -padding, dy: 0)
+        let padding = OrgTheme.highlightHorizontalPadding
+        // A square edge meets its neighbour exactly. Snap it to a device pixel so
+        // the two translucent fills neither overlap nor leave an antialiased seam.
+        let scale = displayScale
+        func snapped(_ x: CGFloat) -> CGFloat { (x * scale).rounded() / scale }
+        let glyphStart = bounds.minX + line.locationForCharacter(at: range.location).x
+            + kern(at: range.location - 1) / 2
+        let glyphEnd = bounds.minX + line.locationForCharacter(at: NSMaxRange(range)).x
+            - kern(at: NSMaxRange(range) - 1) / 2
+        // Joined highlights split the separating space between them.
+        func separatorMidpoint(at location: Int) -> CGFloat? {
+            guard NSLocationInRange(location, line.characterRange),
+                  let scalar = Unicode.Scalar(
+                    (line.attributedString.string as NSString).character(at: location)
+                  ), CharacterSet.whitespaces.contains(scalar) else { return nil }
+            return bounds.minX + (line.locationForCharacter(at: location).x
+                + line.locationForCharacter(at: location + 1).x) / 2
+        }
+        let start = corners.contains(.topLeft)
+            ? glyphStart - padding
+            : snapped(separatorMidpoint(at: range.location - 1) ?? glyphStart)
+        let end = corners.contains(.topRight)
+            ? glyphEnd + padding
+            : snapped(separatorMidpoint(at: NSMaxRange(range) - 1) ?? glyphEnd)
+        return CGRect(x: start, y: bounds.minY, width: end - start, height: bounds.height)
     }
 }
 
@@ -427,43 +444,21 @@ enum OrgHighlighter {
                 markupRange: target.range, paragraphLocation: paragraphLocation,
                 features: features, selectedRange: selectedRange
             )
-            styles.append(contentsOf: markers)
-            styles.append(Style(range: target.nameRange, attributes: [
-                .foregroundColor: OrgTheme.doneColor
+            styles.append(Style(range: target.range, attributes: [
+                .foregroundColor: OrgTheme.doneColor,
+                .orgHighlight: OrgTheme.highlightBackground(for: OrgTheme.doneColor)
             ]))
-            styles.append(Style(
-                range: NSRange(location: NSMaxRange(target.nameRange) - 1, length: 1),
-                attributes: [.kern: OrgTheme.taskHighlightHorizontalPadding]
-            ))
-            // Reserve the chip's left padding after the preceding character,
-            // just like TODO chips, so the background cannot consume its space.
-            if target.range.location > 0 {
-                styles.append(Style(range: NSRange(location: target.range.location - 1, length: 1),
-                                    attributes: [.kern: OrgTheme.taskHighlightHorizontalPadding]))
-            }
+            styles.append(contentsOf: markers)
             let font = OrgTheme.bodyFont
             let width = OrgTheme.targetMarker.size().width
             if markers.isEmpty {
-                // Keep the Org delimiters outside the chip and reserve an inline
-                // cell for the chip's padding and icon before the target name.
-                styles.append(Style(range: target.nameRange, attributes: [
-                    .orgTaskHighlight: OrgTheme.doneHighlightColor,
-                    .orgHighlightIncludesLeadingKern: true
-                ]))
+                // Reserve an inline cell for the icon between `<<` and the name.
                 styles.append(Style(
                     range: NSRange(location: target.nameRange.location - 1, length: 1),
-                    attributes: [
-                        .font: font,
-                        .orgTargetSymbol: "inline",
-                        .kern: width + OrgTheme.taskHighlightHorizontalPadding
-                    ]
+                    attributes: [.font: font, .orgTargetSymbol: "inline", .kern: width]
                 ))
             } else {
                 // Hidden delimiters collapse into the icon's ordinary glyph cell.
-                styles.append(Style(range: NSRange(
-                    location: target.range.location,
-                    length: NSMaxRange(target.nameRange) - target.range.location
-                ), attributes: [.orgTaskHighlight: OrgTheme.doneHighlightColor]))
                 styles.append(Style(
                     range: NSRange(location: target.nameRange.location - 1, length: 1),
                     attributes: [.kern: 0]
@@ -507,36 +502,34 @@ enum OrgHighlighter {
                 .foregroundColor: OrgTheme.planningKeywordColor
             ]))
 
+            // The brackets stay inside the highlights whether shown or hidden. As
+            // in Org Modern, the date takes the separator and the time a stronger
+            // background, and the two join into one highlight.
             let timestamp = match.range(at: 2)
             let time = match.range(at: 5)
-            var date = match.range(at: 4)
-            if time.location != NSNotFound {
-                // Org Modern includes the separator in the date face so the two
-                // backgrounds meet while the plain-text timestamp keeps its space.
-                date.length = time.location - date.location
-            }
-            let dateColors = isActive
-                ? (OrgTheme.activeDateColor, OrgTheme.activeDateHighlightColor)
-                : (OrgTheme.inactiveDateColor, OrgTheme.inactiveDateHighlightColor)
-            let timeColors = isActive
-                ? (OrgTheme.activeTimeColor, OrgTheme.activeTimeHighlightColor)
-                : (OrgTheme.inactiveTimeColor, OrgTheme.inactiveTimeHighlightColor)
-            for (range, foreground, background, font) in [
-                (date, dateColors.0, dateColors.1, OrgTheme.bodyFont),
-                (time, timeColors.0, timeColors.1, OrgTheme.taskKeywordFont)
-            ] where range.location != NSNotFound {
-                styles.append(Style(range: range, attributes: [
-                    .font: font, .foregroundColor: foreground, .orgTaskHighlight: background
-                ]))
-                for location in [range.location - 1, NSMaxRange(range) - 1] {
-                    styles.append(Style(range: NSRange(location: location, length: 1), attributes: [
-                        .kern: OrgTheme.taskHighlightHorizontalPadding
-                    ]))
-                }
-            }
-            if time.location != NSNotFound {
-                styles.append(Style(range: NSRange(location: time.location - 1, length: 1), attributes: [
-                    .kern: 2 * OrgTheme.taskHighlightHorizontalPadding
+            let color = isActive ? OrgTheme.activeTimestampColor : OrgTheme.inactiveTimestampColor
+            let dateAttributes: [NSAttributedString.Key: Any] = [
+                .foregroundColor: color,
+                .orgHighlight: OrgTheme.highlightBackground(for: color)
+            ]
+            if time.location == NSNotFound {
+                styles.append(Style(range: timestamp, attributes: dateAttributes))
+            } else {
+                styles.append(Style(
+                    range: NSRange(location: timestamp.location, length: time.location - timestamp.location),
+                    attributes: dateAttributes.merging([
+                        .orgHighlightCorners: UIRectCorner([.topLeft, .bottomLeft]).rawValue
+                    ]) { $1 }
+                ))
+                styles.append(Style(range: NSRange(
+                    location: time.location, length: NSMaxRange(timestamp) - time.location
+                ), attributes: [
+                    .font: OrgTheme.taskKeywordFont,
+                    .foregroundColor: color,
+                    .orgHighlight: OrgTheme.highlightBackground(
+                        for: color, opacity: OrgTheme.strongHighlightOpacity
+                    ),
+                    .orgHighlightCorners: UIRectCorner([.topRight, .bottomRight]).rawValue
                 ]))
             }
             if features.hideEmphasisMarkers && !selection(
@@ -588,26 +581,15 @@ enum OrgHighlighter {
 
         guard keywordRange.location != NSNotFound else { return styles }
 
+        let keywordColor = isDone ? OrgTheme.doneColor : OrgTheme.todoColor
         styles.append(Style(
             range: keywordRange,
             attributes: [
                 .font: OrgTheme.taskKeywordFont,
-                .foregroundColor: isDone ? OrgTheme.doneColor : OrgTheme.todoColor,
-                .orgTaskHighlight: isDone
-                    ? OrgTheme.doneHighlightColor
-                    : OrgTheme.todoHighlightColor
+                .foregroundColor: keywordColor,
+                .orgHighlight: OrgTheme.highlightBackground(for: keywordColor)
             ]
         ))
-
-        // The heading pattern guarantees separators on both sides. Reserve the
-        // chip's padding before and after its glyphs. Keep right padding off the
-        // trailing space so the end-of-line caret includes it before typing a title.
-        for location in [keywordRange.location - 1, NSMaxRange(keywordRange) - 1] {
-            styles.append(Style(
-                range: NSRange(location: location, length: 1),
-                attributes: [.kern: OrgTheme.taskHighlightHorizontalPadding]
-            ))
-        }
         return styles
     }
 
@@ -698,7 +680,7 @@ enum OrgHighlighter {
                         ? OrgTheme.headingFont(monospaced: true)
                         : OrgTheme.sourceFont,
                     .foregroundColor: OrgTheme.inlineCodeColor,
-                    .backgroundColor: OrgTheme.verbatimBackgroundColor
+                    .orgHighlight: OrgTheme.highlightBackground(for: OrgTheme.inlineCodeColor)
                 ]
             case .code:
                 attributes = [
