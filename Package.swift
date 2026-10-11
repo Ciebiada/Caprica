@@ -1,4 +1,4 @@
-// swift-tools-version: 6.2
+// swift-tools-version: 6.4
 
 // Builds the app's UIKit-free Org logic for macOS so its unit tests run with
 // `swift test`, without a simulator or launching the app. The Xcode project
@@ -17,7 +17,7 @@ let swiftSettings: [SwiftSetting] = [
 
 let package = Package(
     name: "Caprica",
-    platforms: [.macOS(.v26)],
+    platforms: [.macOS(.v27)],
     targets: [
         .target(
             name: "Caprica",

@@ -146,7 +146,7 @@ enum OrgTheme {
         ])
     }
 
-    static let taskHighlightHorizontalPadding: CGFloat = 5
+    nonisolated static let taskHighlightHorizontalPadding: CGFloat = 5
     static var taskKeywordFont: UIFont {
         .systemFont(ofSize: bodyFont.pointSize, weight: .semibold)
     }

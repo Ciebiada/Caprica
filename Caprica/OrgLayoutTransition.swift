@@ -179,7 +179,7 @@ final class OrgLayoutTransition {
         // The old picture fades quickly, so that text which merely changed places is
         // not seen twice for long, while the slide takes its time.
         var running = 0
-        let finish: (Bool) -> Void = { [weak self] _ in
+        let finish: @MainActor (Bool) -> Void = { [weak self] _ in
             running -= 1
             guard running == 0 else { return }
             overlay.removeFromSuperview()
@@ -221,7 +221,9 @@ final class OrgLayoutTransition {
                         pop.transform = .identity
                     }
                 },
-                completion: finish
+                // Unlike the other animations, this completion isn't main-actor
+                // isolated in the SDK, though UIKit calls it on the main thread.
+                completion: { finished in MainActor.assumeIsolated { finish(finished) } }
             )
         }
         return true
