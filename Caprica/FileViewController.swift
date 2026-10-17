@@ -45,6 +45,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             updateAutocapitalization()
             if features.hideEmphasisMarkers != oldValue.hideEmphasisMarkers
                 || features.nativeCheckboxes != oldValue.nativeCheckboxes
+                || features.headingBullets != oldValue.headingBullets
                 || features.checkboxStyle != oldValue.checkboxStyle {
                 invalidateHighlighting()
                 textView.setNeedsLayout()
@@ -703,8 +704,12 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             inLine: string.substring(with: lineRange), includingTrailingWhitespace: true
         ) else { return nil }
         let hitRange = NSRange(location: lineRange.location + marker.location, length: marker.length)
+        // The box is wider than the marker column and overhangs the margin.
+        let overhang = OrgTheme.markerCellWidth / 2
         guard let textRange = textRange(for: hitRange),
-              textView.firstRect(for: textRange).contains(point) else { return nil }
+              textView.firstRect(for: textRange)
+                .inset(by: UIEdgeInsets(top: 0, left: -overhang, bottom: 0, right: 0))
+                .contains(point) else { return nil }
         return NSRange(location: hitRange.location, length: 3)
     }
 
@@ -1342,7 +1347,15 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         layoutTransition?.animate(
             from: snapshot,
             to: string.lineRange(for: edit.insertedRange),
-            emphasizing: marker.flatMap(textRange(for:)).map(textView.firstRect(for:))
+            emphasizing: marker.flatMap(textRange(for:)).map(textView.firstRect(for:)).map { rect in
+                // The box is drawn centred on the marker column and is wider than
+                // its marker's text, overhanging the margin.
+                let side = rect.height
+                return CGRect(
+                    x: rect.minX + OrgTheme.markerCellWidth / 2 - side / 2,
+                    y: rect.midY - side / 2, width: side, height: side
+                )
+            }
         )
     }
 

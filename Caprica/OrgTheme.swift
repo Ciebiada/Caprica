@@ -90,9 +90,42 @@ enum OrgTheme {
         return style
     }()
 
-    /// The shared drawing and layout width of bullets and native checkboxes.
-    static var listMarkerWidth: CGFloat {
-        ("[ ]" as NSString).size(withAttributes: [.font: sourceFont]).width
+    /// Heading bullets, list bullets and native checkboxes share one column: each
+    /// is centred in the cell of a heading's last star, and every title or item
+    /// starts `markerTextOffset` after the cell's leading edge.
+    static var markerCellWidth: CGFloat { width(of: "*", in: headingFont(monospaced: true)) }
+
+    /// The extra space between a heading's star cell and its title.
+    static var headingMarkerKern: CGFloat { headingFont().pointSize * 0.4 }
+
+    static var markerTextOffset: CGFloat {
+        markerCellWidth + headingMarkerKern + width(of: " ", in: headingFont())
+    }
+
+    /// Kerning that makes a list marker and its following space span the marker
+    /// column, so the item's text starts where a heading's title does.
+    static func listMarkerKern(for marker: String) -> CGFloat {
+        markerTextOffset - width(of: " ", in: bodyFont) - width(of: marker, in: sourceFont)
+    }
+
+    /// Kerning for each indentation space. Two of them, the width of `- `, span the
+    /// marker column, so a nested item's marker starts where its parent's text does.
+    static var listIndentKern: CGFloat { markerTextOffset / 2 - width(of: " ", in: sourceFont) }
+
+    private struct TextWidthKey: Hashable {
+        let text: String
+        let font: UIFont
+    }
+    private static var textWidths: [TextWidthKey: CGFloat] = [:]
+
+    /// The advance of `text` set in `font`. Styling and drawing ask for the same
+    /// few markers and spaces repeatedly, so measurements are cached.
+    static func width(of text: String, in font: UIFont) -> CGFloat {
+        let key = TextWidthKey(text: text, font: font)
+        if let width = textWidths[key] { return width }
+        let width = (text as NSString).size(withAttributes: [.font: font]).width
+        textWidths[key] = width
+        return width
     }
 
     static var textColor: UIColor { current.textColor }
@@ -132,17 +165,64 @@ enum OrgTheme {
         highlightBackground(for: .systemYellow, opacity: strongHighlightOpacity)
     }
     /// Force text presentation rather than emoji, including the label separator.
+    /// The marker sits inside the target's highlight, so it shares its text size.
     static var targetMarker: NSAttributedString {
         NSAttributedString(string: "↪\u{FE0E} ", attributes: [
-            .font: bodyFont, .foregroundColor: doneColor
+            .font: highlightFont(for: bodyFont), .foregroundColor: doneColor
         ])
     }
 
-    /// Highlights extend this far into the neighbouring spaces, as in Notes,
-    /// so they need no extra advance in the text layout.
-    nonisolated static let highlightHorizontalPadding: CGFloat = 2
+    /// Highlights extend this far past their text, as in Notes, reaching into the
+    /// neighbouring spaces.
+    nonisolated static let highlightHorizontalPadding: CGFloat = 3.5
+    /// The space between a highlight's edge and the neighbouring words. The
+    /// spaces beside a highlight are widened to keep it.
+    nonisolated static let highlightMargin: CGFloat = 4
     nonisolated static let highlightCornerRadius: CGFloat = 5
     nonisolated static let strongHighlightOpacity: CGFloat = 0.4
+
+    /// Text inside a highlight is set smaller than the text around it. Scaling the
+    /// configured size keeps the ratio under Dynamic Type.
+    nonisolated static let highlightTextScale: CGFloat = 0.85
+
+    private static var highlightFonts: [UIFont: UIFont] = [:]
+
+    /// `font` reduced for a highlight.
+    static func highlightFont(for font: UIFont) -> UIFont {
+        if let small = highlightFonts[font] { return small }
+        let small = font.withSize(font.pointSize * highlightTextScale)
+        highlightFonts[font] = small
+        return small
+    }
+
+    /// Text set in `font`, reduced and tinted with `color` over a wash of it. The
+    /// text is raised so its capitals stay centred in the highlight, which still
+    /// spans the full-size line.
+    static func highlightAttributes(
+        font: UIFont, color: UIColor, opacity: CGFloat = 0.2
+    ) -> [NSAttributedString.Key: Any] {
+        let small = highlightFont(for: font)
+        return [
+            .font: small,
+            .baselineOffset: (font.capHeight - small.capHeight) / 2,
+            .foregroundColor: color,
+            .orgHighlight: highlightBackground(for: color, opacity: opacity)
+        ]
+    }
+
+    private static var stretchedFonts: [String: UIFont] = [:]
+
+    /// `font` widened by `factor`, with its height and line metrics unchanged.
+    static func font(_ font: UIFont, stretchedBy factor: CGFloat) -> UIFont {
+        let key = "\(font.fontName)-\(font.pointSize)-\(factor)"
+        if let stretched = stretchedFonts[key] { return stretched }
+        let descriptor = font.fontDescriptor.addingAttributes([
+            .matrix: NSValue(cgAffineTransform: CGAffineTransform(scaleX: factor, y: 1))
+        ])
+        let stretched = UIFont(descriptor: descriptor, size: font.pointSize)
+        stretchedFonts[key] = stretched
+        return stretched
+    }
 
     /// Highlights are drawn as a faint wash of their text color, like Notes.
     static func highlightBackground(for tint: UIColor, opacity: CGFloat = 0.2) -> UIColor {
