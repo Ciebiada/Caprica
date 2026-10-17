@@ -28,11 +28,22 @@ enum OrgTheme {
 
     static var bodyFont: UIFont { font() }
 
-    /// Shared fixed-width face for inline code and list markers.
-    static var sourceFont: UIFont { font(monospaced: true) }
+    /// Monospaced text, such as code, source blocks, `#+` keywords, block
+    /// delimiters and drawers, is set smaller than prose: SF Mono reads larger
+    /// than SF Pro at the same size. Scaling keeps the ratio under Dynamic Type.
+    static var sourceFont: UIFont { font(monospaced: true, scale: sourceTextScale) }
 
-    /// Source blocks stay one point smaller than body text, including Dynamic Type.
-    static var sourceBlockFont: UIFont { font(monospaced: true, sizeAdjustment: -1) }
+    /// Inline code in a headline, set like `sourceFont` in the headline's weight.
+    static var headingSourceFont: UIFont {
+        font(with: .traitBold, monospaced: true, scale: sourceTextScale)
+    }
+
+    /// A body-size fixed-width face. List markers keep their cells in it, and
+    /// highlights, which reduce their own text, start from it.
+    static var monospacedBodyFont: UIFont { font(monospaced: true) }
+
+    /// Matches the size verbatim text reaches through its highlight.
+    private static let sourceTextScale = highlightTextScale
 
     static var boldFont: UIFont { font(with: .traitBold) }
     static var italicFont: UIFont { font(with: .traitItalic) }
@@ -44,11 +55,11 @@ enum OrgTheme {
     private static func font(
         with traits: UIFontDescriptor.SymbolicTraits = [],
         monospaced: Bool = false,
-        sizeAdjustment: CGFloat = 0
+        scale: CGFloat = 1
     ) -> UIFont {
         let category = UITraitCollection.current.preferredContentSizeCategory.rawValue
         let configuredSize = AppConfiguration.shared.current.fontSize
-        let key = "\(category)-\(traits.rawValue)-\(monospaced)-\(String(describing: configuredSize))-\(sizeAdjustment)"
+        let key = "\(category)-\(traits.rawValue)-\(monospaced)-\(String(describing: configuredSize))-\(scale)"
         if let font = fonts[key] { return font }
 
         let base: UIFont
@@ -60,7 +71,7 @@ enum OrgTheme {
         }
         if monospaced {
             let weight: UIFont.Weight = traits.contains(.traitBold) ? .bold : .regular
-            let font = UIFont.monospacedSystemFont(ofSize: max(1, base.pointSize + sizeAdjustment), weight: weight)
+            let font = UIFont.monospacedSystemFont(ofSize: base.pointSize * scale, weight: weight)
             fonts[key] = font
             return font
         }
@@ -105,12 +116,12 @@ enum OrgTheme {
     /// Kerning that makes a list marker and its following space span the marker
     /// column, so the item's text starts where a heading's title does.
     static func listMarkerKern(for marker: String) -> CGFloat {
-        markerTextOffset - width(of: " ", in: bodyFont) - width(of: marker, in: sourceFont)
+        markerTextOffset - width(of: " ", in: bodyFont) - width(of: marker, in: monospacedBodyFont)
     }
 
     /// Kerning for each indentation space. Two of them, the width of `- `, span the
     /// marker column, so a nested item's marker starts where its parent's text does.
-    static var listIndentKern: CGFloat { markerTextOffset / 2 - width(of: " ", in: sourceFont) }
+    static var listIndentKern: CGFloat { markerTextOffset / 2 - width(of: " ", in: monospacedBodyFont) }
 
     private struct TextWidthKey: Hashable {
         let text: String
@@ -161,7 +172,13 @@ enum OrgTheme {
     static var verbatimColor: UIColor { current.verbatimColor }
     /// Links keep the surrounding text color when a palette leaves this unset.
     static var linkColor: UIColor? { current.linkColor }
-    static var planningKeywordColor: UIColor { current.planningKeywordColor }
+    /// Planning keywords such as `DEADLINE:`, and property names.
+    static var specialKeywordColor: UIColor { current.specialKeywordColor }
+    static var propertyValueColor: UIColor { current.propertyValueColor }
+    /// Drawer delimiters such as `:PROPERTIES:` and `:END:`.
+    static var drawerColor: UIColor { current.drawerColor }
+    /// The values of `#+title:` and the other document keywords.
+    static var documentInfoColor: UIColor { current.documentInfoColor }
     static var activeTimestampColor: UIColor { .label }
     static var inactiveTimestampColor: UIColor { .secondaryLabel }
     static var searchHighlightColor: UIColor {
@@ -252,7 +269,10 @@ enum OrgTheme {
         let inlineCodeColor: UIColor
         let verbatimColor: UIColor
         let linkColor: UIColor?
-        let planningKeywordColor: UIColor
+        let specialKeywordColor: UIColor
+        let propertyValueColor: UIColor
+        let drawerColor: UIColor
+        let documentInfoColor: UIColor
 
         static let gruvbox = Palette(
             backgroundColor: .systemBackground,
@@ -271,7 +291,10 @@ enum OrgTheme {
             inlineCodeColor: dynamicColor(light: 0x427B58, dark: 0x8EC07C),
             verbatimColor: dynamicColor(light: 0x427B58, dark: 0x8EC07C),
             linkColor: nil,
-            planningKeywordColor: dynamicColor(light: 0x8839EF, dark: 0xCBA6F7)
+            specialKeywordColor: dynamicColor(light: 0x504945, dark: 0xDFD2B8),
+            propertyValueColor: dynamicColor(light: 0x504945, dark: 0xDFD2B8),
+            drawerColor: dynamicColor(light: 0x427B58, dark: 0xBBD9B0),
+            documentInfoColor: dynamicColor(light: 0x9D0006, dark: 0xFB4934)
         )
 
         /// Caprica's colors arranged like Doom Emacs' doom-one: blue, magenta and
@@ -293,7 +316,10 @@ enum OrgTheme {
             inlineCodeColor: dynamicColor(light: 0xDA741B, dark: 0xFFAD5C), // orange
             verbatimColor: dynamicColor(light: 0x8A951C, dark: 0xC6D156),
             linkColor: dynamicColor(light: 0x019FCC, dark: 0x36D8FF),
-            planningKeywordColor: .secondaryLabel
+            specialKeywordColor: .secondaryLabel,
+            propertyValueColor: .secondaryLabel,
+            drawerColor: .tertiaryLabel,
+            documentInfoColor: dynamicColor(light: 0xE95389, dark: 0xFF8BC2) // magenta
         )
 
         /// Catppuccin Latte in light appearance and Mocha in dark appearance,
@@ -321,7 +347,10 @@ enum OrgTheme {
             inlineCodeColor: dynamicColor(light: 0x40A02B, dark: 0xA6E3A1),
             verbatimColor: dynamicColor(light: 0x40A02B, dark: 0xA6E3A1),
             linkColor: nil,
-            planningKeywordColor: dynamicColor(light: 0x8839EF, dark: 0xCBA6F7)
+            specialKeywordColor: dynamicColor(light: 0x8839EF, dark: 0xCBA6F7), // mauve
+            propertyValueColor: dynamicColor(light: 0x4C4F69, dark: 0xCDD6F4),
+            drawerColor: dynamicColor(light: 0x04A5E5, dark: 0x89DCEB), // sky
+            documentInfoColor: dynamicColor(light: 0x1E66F5, dark: 0x89B4FA) // blue
         )
     }
 

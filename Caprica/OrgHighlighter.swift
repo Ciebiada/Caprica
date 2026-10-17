@@ -466,6 +466,10 @@ enum OrgHighlighter {
                 inLine: line, paragraphLocation: range.location, paragraph: .quoteBody,
                 features: features, selectedRange: selectedRange
             ))
+            styles.append(contentsOf: timestampStyles(
+                OrgTimestamp.timestamps(in: line), paragraphLocation: range.location,
+                features: features, selectedRange: selectedRange
+            ))
             return styles
         }
     }
@@ -477,18 +481,49 @@ enum OrgHighlighter {
         features: OrgFeatures,
         selectedRange: NSRange?
     ) -> [Style] {
+        // Timestamps can appear on any kind of line.
+        let timestamps = OrgTimestamp.timestamps(in: line)
+        return lineStyles(
+            inLine: line,
+            paragraphLocation: paragraphLocation,
+            todoKeywords: todoKeywords,
+            features: features,
+            selectedRange: selectedRange
+        ) + planningStyles(inLine: line, timestamps: timestamps) + timestampStyles(
+            timestamps, paragraphLocation: paragraphLocation,
+            features: features, selectedRange: selectedRange
+        )
+    }
+
+    private static func lineStyles(
+        inLine line: String,
+        paragraphLocation: Int,
+        todoKeywords: OrgTodoKeywords,
+        features: OrgFeatures,
+        selectedRange: NSRange?
+    ) -> [Style] {
         let nsLine = line as NSString
-        if let match = metadataExpression.firstMatch(
-            in: line,
-            range: NSRange(location: 0, length: nsLine.length)
-        ) {
-            return delimiterStyles(
+        let lineRange = NSRange(location: 0, length: nsLine.length)
+        if let match = metadataExpression.firstMatch(in: line, range: lineRange) {
+            var styles = delimiterStyles(
                 inLine: line,
                 prefixRange: match.range(at: 2),
                 paragraphLocation: paragraphLocation,
                 features: features,
                 selectedRange: selectedRange
             )
+            // As in Org, a document keyword's value is prose in its own color.
+            let value = match.range(at: 4)
+            if value.location != NSNotFound,
+               documentKeywords.contains(nsLine.substring(with: match.range(at: 3)).lowercased()) {
+                styles.append(Style(range: value, attributes: [
+                    .font: OrgTheme.bodyFont, .foregroundColor: OrgTheme.documentInfoColor
+                ]))
+            }
+            return styles
+        }
+        if let match = drawerExpression.firstMatch(in: line, range: lineRange) {
+            return drawerStyles(match: match)
         }
 
         let headingMatch = OrgHeading(line)
@@ -498,7 +533,7 @@ enum OrgHighlighter {
         )
         let bulletRange = OrgEditing.listBulletRange(inLine: line)
         if let markerRange = OrgEditing.checkboxMarkerRange(inLine: line) {
-            var attributes: [NSAttributedString.Key: Any] = [.font: OrgTheme.sourceFont]
+            var attributes: [NSAttributedString.Key: Any] = [.font: OrgTheme.monospacedBodyFont]
             if features.nativeCheckboxes {
                 let state = nsLine.substring(with: markerRange)
                 attributes[.orgListMarkerSymbol] = features.checkboxStyle.symbol(for: state)
@@ -518,7 +553,7 @@ enum OrgHighlighter {
         } else if let bulletRange {
             let bullet = nsLine.substring(with: bulletRange)
             styles.append(Style(range: bulletRange, attributes: [
-                .font: OrgTheme.sourceFont,
+                .font: OrgTheme.monospacedBodyFont,
                 .foregroundColor: UIColor.clear,
                 .kern: OrgTheme.listMarkerKern(for: bullet),
                 .orgListMarkerSymbol: bullet == "+" ? "plus" : "minus"
@@ -527,7 +562,7 @@ enum OrgHighlighter {
         if let bulletRange, bulletRange.location > 0 {
             styles.append(Style(
                 range: NSRange(location: 0, length: bulletRange.location),
-                attributes: [.font: OrgTheme.sourceFont, .kern: OrgTheme.listIndentKern]
+                attributes: [.font: OrgTheme.monospacedBodyFont, .kern: OrgTheme.listIndentKern]
             ))
         }
         styles.append(contentsOf: emphasisStyles(
@@ -538,10 +573,6 @@ enum OrgHighlighter {
             headingMarkerRange: headingMarkerRange
         ))
         styles.append(contentsOf: linkStyles(
-            inLine: line, paragraphLocation: paragraphLocation,
-            features: features, selectedRange: selectedRange
-        ))
-        styles.append(contentsOf: planningStyles(
             inLine: line, paragraphLocation: paragraphLocation,
             features: features, selectedRange: selectedRange
         ))
@@ -614,70 +645,79 @@ enum OrgHighlighter {
         return styles
     }
 
-    private static func planningStyles(
-        inLine line: String, paragraphLocation: Int,
-        features: OrgFeatures, selectedRange: NSRange?
-    ) -> [Style] {
+    /// Colors the keywords of a planning line: one made only of keywords, each
+    /// followed by a timestamp of its kind. The timestamps are styled like any other.
+    private static func planningStyles(inLine line: String, timestamps: [OrgTimestamp]) -> [Style] {
         let nsLine = line as NSString
-        let matches = planningTimestampExpression.matches(
-            in: line, range: NSRange(location: 0, length: nsLine.length)
-        )
         var styles: [Style] = []
         var previousEnd = 0
-        for match in matches {
-            // Matches include leading whitespace; stop at any intervening prose.
-            guard match.range.location == previousEnd else { break }
-
-            let isActive = nsLine.substring(with: match.range(at: 1)) != "CLOSED:"
-            let brackets = nsLine.substring(with: match.range(at: 3))
-                + nsLine.substring(with: match.range(at: 6))
-            guard brackets == (isActive ? "<>" : "[]") else { break }
-
-            styles.append(Style(range: match.range(at: 1), attributes: [
-                .foregroundColor: OrgTheme.planningKeywordColor
+        for timestamp in timestamps {
+            // Stop at any intervening prose.
+            let expression = previousEnd == 0 ? firstPlanningKeywordExpression : planningKeywordExpression
+            guard let match = expression.firstMatch(
+                in: line,
+                range: NSRange(location: previousEnd, length: timestamp.range.location - previousEnd)
+            ) else { break }
+            let keyword = match.range(at: 1)
+            guard timestamp.isActive == (nsLine.substring(with: keyword) != "CLOSED:") else { break }
+            styles.append(Style(range: keyword, attributes: [
+                .foregroundColor: OrgTheme.specialKeywordColor
             ]))
+            previousEnd = NSMaxRange(timestamp.range)
+        }
+        return styles
+    }
 
+    /// The whole gap before a planning line's timestamp. Each keyword after the
+    /// first is separated from the previous timestamp by whitespace.
+    private static let firstPlanningKeywordExpression = try! NSRegularExpression(
+        pattern: #"^[ \t]*(SCHEDULED:|DEADLINE:|CLOSED:)[ \t]*$"#
+    )
+    private static let planningKeywordExpression = try! NSRegularExpression(
+        pattern: #"^[ \t]+(SCHEDULED:|DEADLINE:|CLOSED:)[ \t]*$"#
+    )
+
+    private static func timestampStyles(
+        _ timestamps: [OrgTimestamp], paragraphLocation: Int,
+        features: OrgFeatures, selectedRange: NSRange?
+    ) -> [Style] {
+        var styles: [Style] = []
+        for timestamp in timestamps {
             // The brackets stay inside the highlights whether shown or hidden. As
             // in Org Modern, the date takes the separator and the time a stronger
             // background, and the two join into one highlight.
-            let timestamp = match.range(at: 2)
-            let time = match.range(at: 5)
-            let color = isActive ? OrgTheme.activeTimestampColor : OrgTheme.inactiveTimestampColor
+            let range = timestamp.range
+            let color = timestamp.isActive ? OrgTheme.activeTimestampColor : OrgTheme.inactiveTimestampColor
             let dateAttributes = OrgTheme.highlightAttributes(font: OrgTheme.bodyFont, color: color)
-            if time.location == NSNotFound {
-                styles.append(Style(range: timestamp, attributes: dateAttributes))
-            } else {
+            if let time = timestamp.timeRange {
                 styles.append(Style(
-                    range: NSRange(location: timestamp.location, length: time.location - timestamp.location),
+                    range: NSRange(location: range.location, length: time.location - range.location),
                     attributes: dateAttributes.merging([
                         .orgHighlightCorners: UIRectCorner([.topLeft, .bottomLeft]).rawValue
                     ]) { $1 }
                 ))
                 styles.append(Style(range: NSRange(
-                    location: time.location, length: NSMaxRange(timestamp) - time.location
+                    location: time.location, length: NSMaxRange(range) - time.location
                 ), attributes: OrgTheme.highlightAttributes(
                     font: OrgTheme.taskKeywordFont, color: color, opacity: OrgTheme.strongHighlightOpacity
                 ).merging([
                     .orgHighlightCorners: UIRectCorner([.topRight, .bottomRight]).rawValue
                 ]) { $1 }))
+            } else {
+                styles.append(Style(range: range, attributes: dateAttributes))
             }
             if features.hideEmphasisMarkers && !selection(
-                selectedRange, touches: timestamp, paragraphLocation: paragraphLocation
+                selectedRange, touches: range, paragraphLocation: paragraphLocation
             ) {
-                for location in [timestamp.location, NSMaxRange(timestamp) - 1] {
+                for location in [range.location, NSMaxRange(range) - 1] {
                     styles.append(Style(range: NSRange(location: location, length: 1), attributes: [
                         .font: OrgTheme.hiddenMarkerFont, .foregroundColor: UIColor.clear
                     ]))
                 }
             }
-            previousEnd = NSMaxRange(match.range)
         }
         return styles
     }
-
-    private static let planningTimestampExpression = try! NSRegularExpression(
-        pattern: #"(?:^|[ \t]+)(SCHEDULED:|DEADLINE:|CLOSED:)[ \t]*(([<\[])(\d{4}-\d{2}-\d{2}(?:[ \t]+[^\d\s\]>]+)?(?:[ \t]+[.+-]+[0-9ymwdh/]+)*)(?:[ \t]+(\d{1,2}:\d{2}(?:-\d{1,2}:\d{2})?(?:[ \t]+[.+-]+[0-9ymwdh/]+)*))?([>\]]))"#
-    )
 
     private static func headingStyles(
         match: OrgHeading?,
@@ -819,14 +859,12 @@ enum OrgHighlighter {
                 attributes = [.underlineStyle: NSUnderlineStyle.single.rawValue]
             case .verbatim:
                 attributes = OrgTheme.highlightAttributes(
-                    font: isHeading ? OrgTheme.headingFont(monospaced: true) : OrgTheme.sourceFont,
+                    font: isHeading ? OrgTheme.headingFont(monospaced: true) : OrgTheme.monospacedBodyFont,
                     color: OrgTheme.verbatimColor
                 )
             case .code:
                 attributes = [
-                    .font: isHeading
-                        ? OrgTheme.headingFont(monospaced: true)
-                        : OrgTheme.sourceFont,
+                    .font: isHeading ? OrgTheme.headingSourceFont : OrgTheme.sourceFont,
                     .foregroundColor: OrgTheme.inlineCodeColor
                 ]
             case .strikeThrough:
@@ -918,6 +956,7 @@ enum OrgHighlighter {
         }
 
         var delimiterAttributes: [NSAttributedString.Key: Any] = [
+            .font: OrgTheme.sourceFont,
             .foregroundColor: OrgTheme.blockDelimiterColor
         ]
         if let backgroundColor {
@@ -948,11 +987,26 @@ enum OrgHighlighter {
         return styles
     }
 
+    /// Drawer delimiters, and valueless properties, which Org draws alike, are
+    /// technical; a property's name is too, but its value is prose.
+    private static func drawerStyles(match: NSTextCheckingResult) -> [Style] {
+        let value = match.range(at: 2)
+        let hasValue = value.location != NSNotFound
+        var styles = [Style(range: match.range(at: 1), attributes: [
+            .font: OrgTheme.sourceFont,
+            .foregroundColor: hasValue ? OrgTheme.specialKeywordColor : OrgTheme.drawerColor
+        ])]
+        if hasValue {
+            styles.append(Style(range: value, attributes: [.foregroundColor: OrgTheme.propertyValueColor]))
+        }
+        return styles
+    }
+
     private static func sourceStyles(inLine line: String) -> [Style] {
         return [Style(
             range: NSRange(location: 0, length: (line as NSString).length),
             attributes: [
-                .font: OrgTheme.sourceBlockFont,
+                .font: OrgTheme.sourceFont,
                 .foregroundColor: OrgTheme.sourceBlockTextColor,
                 .orgSourceBlockBackground: OrgTheme.sourceBlockBackgroundColor,
                 .paragraphStyle: OrgTheme.bodyParagraphStyle
@@ -963,8 +1017,18 @@ enum OrgHighlighter {
     /// A colon distinguishes real Org keywords from ordinary text that happens to
     /// begin with `#+`. Keyword names use Org's portable ASCII spelling.
     private static let metadataExpression = try! NSRegularExpression(
-        pattern: #"^([\t ]*)(#\+)[A-Z0-9_]+:"#,
+        pattern: #"^([\t ]*)(#\+)([A-Z0-9_]+):[\t ]*(\S(?:.*\S)?)?"#,
         options: [.caseInsensitive]
+    )
+
+    /// The keywords whose values Org draws as document information.
+    private static let documentKeywords: Set<String> = ["title", "subtitle", "author", "email", "date"]
+
+    /// Drawer delimiters such as `:PROPERTIES:` and `:END:`, and the property
+    /// lines between them. As in Org's own fontification, a line is recognised
+    /// on its own, without finding the drawer around it.
+    private static let drawerExpression = try! NSRegularExpression(
+        pattern: #"^[\t ]*(:[^\s:]+:)(?:[\t ]+(\S(?:.*\S)?))?[\t ]*$"#
     )
 
     /// Org's default emphasis boundaries: a marker starts at a line boundary or

@@ -33,6 +33,7 @@ let package = Package(
                 "OrgHeading.swift",
                 "OrgLinks.swift",
                 "OrgReordering.swift",
+                "OrgTimestamp.swift",
                 "OrgTodoKeywords.swift"
             ],
             swiftSettings: swiftSettings
