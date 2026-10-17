@@ -665,13 +665,19 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             x: point.x - textView.textContainerInset.left,
             y: point.y - textView.textContainerInset.top
         )
+        // As wide as a checkbox's target, reaching into the empty space after the
+        // title rather than over its end.
+        let outset = OrgTheme.markerHitOutset
+        let width = OrgTheme.markerHitLeading + OrgTheme.markerTextOffset
         var heading: OrgFolding.Heading?
         layoutManager.enumerateTextLayoutFragments(from: viewportRange.location, options: []) { fragment in
-            guard fragment.layoutFragmentFrame.minY <= containerPoint.y else { return false }
+            guard fragment.layoutFragmentFrame.minY <= containerPoint.y + outset else { return false }
             guard let fragment = fragment as? TaskTextLayoutFragment,
-                  let rect = fragment.foldMarkerRect,
-                  rect.offsetBy(dx: fragment.layoutFragmentFrame.minX,
-                                dy: fragment.layoutFragmentFrame.minY).contains(containerPoint) else {
+                  let marker = fragment.foldMarkerRect,
+                  CGRect(x: marker.minX - outset, y: marker.minY - outset,
+                         width: width, height: marker.height + 2 * outset)
+                    .offsetBy(dx: fragment.layoutFragmentFrame.minX,
+                              dy: fragment.layoutFragmentFrame.minY).contains(containerPoint) else {
                 return true
             }
             let offset = contentManager.offset(
@@ -704,11 +710,13 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             inLine: string.substring(with: lineRange), includingTrailingWhitespace: true
         ) else { return nil }
         let hitRange = NSRange(location: lineRange.location + marker.location, length: marker.length)
-        // The box is wider than the marker column and overhangs the margin.
-        let overhang = OrgTheme.markerCellWidth / 2
+        // The box is wider than the marker column and overhangs the margin. The
+        // target reaches a little further, but stops where the item's text starts.
+        let outset = OrgTheme.markerHitOutset
         guard let textRange = textRange(for: hitRange),
               textView.firstRect(for: textRange)
-                .inset(by: UIEdgeInsets(top: 0, left: -overhang, bottom: 0, right: 0))
+                .inset(by: UIEdgeInsets(top: -outset, left: -OrgTheme.markerHitLeading,
+                                        bottom: -outset, right: 0))
                 .contains(point) else { return nil }
         return NSRange(location: hitRange.location, length: 3)
     }

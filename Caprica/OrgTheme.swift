@@ -106,6 +106,13 @@ enum OrgTheme {
     /// starts `markerTextOffset` after the cell's leading edge.
     static var markerCellWidth: CGFloat { width(of: "*", in: headingFont(monospaced: true)) }
 
+    /// How far a checkbox's or fold marker's tap target reaches past what is drawn.
+    static let markerHitOutset: CGFloat = 6
+
+    /// How far a marker's tap target reaches left of the marker column: over the
+    /// half of a checkbox that overhangs the margin, plus the outset.
+    static var markerHitLeading: CGFloat { markerCellWidth / 2 + markerHitOutset }
+
     /// The extra space between a heading's star cell and its title.
     static var headingMarkerKern: CGFloat { headingFont().pointSize * 0.4 }
 
