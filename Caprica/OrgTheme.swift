@@ -158,6 +158,9 @@ enum OrgTheme {
     static var todoColor: UIColor { current.todoColor }
     static var doneColor: UIColor { current.doneColor }
     static var inlineCodeColor: UIColor { current.inlineCodeColor }
+    static var verbatimColor: UIColor { current.verbatimColor }
+    /// Links keep the surrounding text color when a palette leaves this unset.
+    static var linkColor: UIColor? { current.linkColor }
     static var planningKeywordColor: UIColor { current.planningKeywordColor }
     static var activeTimestampColor: UIColor { .label }
     static var inactiveTimestampColor: UIColor { .secondaryLabel }
@@ -247,6 +250,8 @@ enum OrgTheme {
         let todoColor: UIColor
         let doneColor: UIColor
         let inlineCodeColor: UIColor
+        let verbatimColor: UIColor
+        let linkColor: UIColor?
         let planningKeywordColor: UIColor
 
         static let gruvbox = Palette(
@@ -264,17 +269,20 @@ enum OrgTheme {
             todoColor: dynamicColor(light: 0x79740E, dark: 0xB8BB26),
             doneColor: dynamicColor(light: 0x7C6F64, dark: 0xA89984),
             inlineCodeColor: dynamicColor(light: 0x427B58, dark: 0x8EC07C),
+            verbatimColor: dynamicColor(light: 0x427B58, dark: 0x8EC07C),
+            linkColor: nil,
             planningKeywordColor: dynamicColor(light: 0x8839EF, dark: 0xCBA6F7)
         )
 
-        /// Gruvbox with Caprica's heading colors.
+        /// Caprica's colors arranged like Doom Emacs' doom-one: blue, magenta and
+        /// violet headings, green TODO and verbatim, orange code and blue links.
         static let caprica = Palette(
             backgroundColor: .systemBackground,
             textColor: UIColor.label.withAlphaComponent(0.8),
             headingColors: [
-                dynamicColor(light: 0xE95389, dark: 0xFF8BC2),
-                dynamicColor(light: 0x8A951C, dark: 0xC6D156),
-                dynamicColor(light: 0x019FCC, dark: 0x36D8FF)
+                dynamicColor(light: 0x019FCC, dark: 0x36D8FF), // blue
+                dynamicColor(light: 0xE95389, dark: 0xFF8BC2), // magenta
+                dynamicColor(light: 0xA970EB, dark: 0xC999FF)  // violet
             ],
             blockDelimiterColor: .secondaryLabel,
             sourceBlockBackgroundColor: .secondarySystemBackground,
@@ -282,7 +290,9 @@ enum OrgTheme {
             doneHeadingColor: .secondaryLabel,
             todoColor: dynamicColor(light: 0x8A951C, dark: 0xC6D156),
             doneColor: .secondaryLabel,
-            inlineCodeColor: dynamicColor(light: 0x019FCC, dark: 0x36D8FF),
+            inlineCodeColor: dynamicColor(light: 0xDA741B, dark: 0xFFAD5C), // orange
+            verbatimColor: dynamicColor(light: 0x8A951C, dark: 0xC6D156),
+            linkColor: dynamicColor(light: 0x019FCC, dark: 0x36D8FF),
             planningKeywordColor: .secondaryLabel
         )
 
@@ -309,6 +319,8 @@ enum OrgTheme {
             todoColor: dynamicColor(light: 0xFE640B, dark: 0xFAB387),
             doneColor: dynamicColor(light: 0x7C7F93, dark: 0x9399B2),
             inlineCodeColor: dynamicColor(light: 0x40A02B, dark: 0xA6E3A1),
+            verbatimColor: dynamicColor(light: 0x40A02B, dark: 0xA6E3A1),
+            linkColor: nil,
             planningKeywordColor: dynamicColor(light: 0x8839EF, dark: 0xCBA6F7)
         )
     }

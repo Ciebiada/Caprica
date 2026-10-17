@@ -556,9 +556,11 @@ enum OrgHighlighter {
         guard OrgLinks.supportsLinks(inLine: line, paragraph: paragraph) else { return [] }
         var styles: [Style] = []
         for link in OrgLinks.links(in: line) {
-            styles.append(Style(range: link.range, attributes: [
+            var linkAttributes: [NSAttributedString.Key: Any] = [
                 .underlineStyle: NSUnderlineStyle.single.rawValue
-            ]))
+            ]
+            if let color = OrgTheme.linkColor { linkAttributes[.foregroundColor] = color }
+            styles.append(Style(range: link.range, attributes: linkAttributes))
             let markers = hiddenMarkerStyles(
                 opening: NSRange(location: link.range.location, length: link.labelRange.location - link.range.location),
                 closing: NSRange(location: NSMaxRange(link.labelRange), length: NSMaxRange(link.range) - NSMaxRange(link.labelRange)),
@@ -818,7 +820,7 @@ enum OrgHighlighter {
             case .verbatim:
                 attributes = OrgTheme.highlightAttributes(
                     font: isHeading ? OrgTheme.headingFont(monospaced: true) : OrgTheme.sourceFont,
-                    color: OrgTheme.inlineCodeColor
+                    color: OrgTheme.verbatimColor
                 )
             case .code:
                 attributes = [
