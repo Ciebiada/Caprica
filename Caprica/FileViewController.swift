@@ -496,11 +496,31 @@ final class FileViewController: UIViewController, UITextViewDelegate,
                 selectedRange: textView.selectedRange
             )
             let checks = edit.replacement == "X"
+            // UIKit scrolls the caret into view after an edit, but the caret may be
+            // off screen and ticking a box shouldn't jump to it.
+            let originalOffset = textView.contentOffset
             applyAnimated(edit, emphasizing: checks ? markerRange : nil)
+            restoreContentOffset(originalOffset)
             if checks {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
         }
+    }
+
+    /// Undoes any scrolling UIKit did while laying out a change, except where the
+    /// document no longer has enough content to support `offset`.
+    private func restoreContentOffset(_ offset: CGPoint) {
+        textView.layoutIfNeeded()
+        textView.setContentOffset(
+            CGPoint(x: offset.x, y: min(offset.y, maximumContentOffsetY)),
+            animated: false
+        )
+    }
+
+    private var maximumContentOffsetY: CGFloat {
+        max(-textView.adjustedContentInset.top,
+            textView.contentSize.height - textView.bounds.height
+            + textView.adjustedContentInset.bottom)
     }
 
     /// Whether a change the reader asked for by tapping should be played rather
@@ -547,16 +567,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             updateExpandedSectionScroll()
         } else {
             // Moving the caret out of concealed text can trigger UIKit scrolling.
-            // Keep the viewport in place, except when the shorter document no
-            // longer has enough content to support the previous offset.
-            textView.layoutIfNeeded()
-            let maximumY = max(-textView.adjustedContentInset.top,
-                               textView.contentSize.height - textView.bounds.height
-                               + textView.adjustedContentInset.bottom)
-            textView.setContentOffset(
-                CGPoint(x: originalOffset.x, y: min(originalOffset.y, maximumY)),
-                animated: false
-            )
+            restoreContentOffset(originalOffset)
         }
         if animated {
             textView.layoutIfNeeded()
@@ -642,10 +653,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         // Measure the final visible line directly. UIKit's scrollRangeToVisible
         // adds its own clearance; here we only move by the actual overflow.
         let bottom = textView.caretRect(for: position).maxY
-        let maximumY = max(-textView.adjustedContentInset.top,
-                           textView.contentSize.height - textView.bounds.height
-                           + textView.adjustedContentInset.bottom)
-        let targetY = min(maximumY, max(anchor.minimumY,
+        let targetY = min(maximumContentOffsetY, max(anchor.minimumY,
             bottom - textView.bounds.height + textView.adjustedContentInset.bottom))
         guard abs(targetY - textView.contentOffset.y) > 0.5 else { return }
         textView.setContentOffset(

@@ -744,8 +744,7 @@ enum OrgHighlighter {
                 attributes: [.font: OrgTheme.headingFont(), .foregroundColor: color]
             )
         ]
-        // A lone `*` is still being typed: it becomes a bullet with its first space.
-        if features.headingBullets, match.prefixRange.length > match.markerRange.length {
+        if features.headingBullets {
             // Leading stars collapse, leaving every bullet at the margin. The last
             // star takes a fixed-width cell that fits the bullet drawn in it; the
             // face shares the heading's vertical metrics. Kerning widens the gap

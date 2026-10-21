@@ -1,6 +1,7 @@
 import Foundation
 
 /// Shared headline syntax. Ranges are UTF-16 offsets within the supplied line.
+/// Stars only start a headline once a space or tab follows them.
 struct OrgHeading {
     let range: NSRange
     let markerRange: NSRange
@@ -19,6 +20,6 @@ struct OrgHeading {
     }
 
     private static let expression = try! NSRegularExpression(
-        pattern: #"^(\*+)(?=[\t \r\n]|$)([\t ]*)(?:([^\s]+)(?=[\t ]))?.*"#
+        pattern: #"^(\*+)([\t ]+)(?:([^\s]+)(?=[\t ]))?.*"#
     )
 }

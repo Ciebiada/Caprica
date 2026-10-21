@@ -651,8 +651,7 @@ enum OrgEditing {
     }
 
     private static func headingPrefix(in content: String) -> String? {
-        guard let heading = OrgHeading(content),
-              heading.prefixRange.length > heading.markerRange.length else { return nil }
+        guard let heading = OrgHeading(content) else { return nil }
         return (content as NSString).substring(with: heading.prefixRange)
     }
 
