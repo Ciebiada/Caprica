@@ -6,85 +6,11 @@
 import UIKit
 
 extension NSAttributedString.Key {
-    static let orgTargetSymbol = NSAttributedString.Key("orgTargetSymbol")
     static let orgListMarkerSymbol = NSAttributedString.Key("orgListMarkerSymbol")
     /// The background color of a rounded, Notes-style highlight.
     static let orgHighlight = NSAttributedString.Key("orgHighlight")
-    /// The `UIRectCorner` raw value of the corners a highlight rounds. Joined
-    /// highlights leave their shared edges square and unpadded. Defaults to all.
-    static let orgHighlightCorners = NSAttributedString.Key("orgHighlightCorners")
     static let orgSearchHighlight = NSAttributedString.Key("orgSearchHighlight")
     static let orgSourceBlockBackground = NSAttributedString.Key("orgSourceBlockBackground")
-    /// An `OrgHeadingBullet` drawn in place of a headline's stars.
-    static let orgHeadingBullet = NSAttributedString.Key("orgHeadingBullet")
-}
-
-/// Org Modern's replacement for a headline's stars: ◉ ○ ◈ ◇, then ✳ for every
-/// deeper level. They are drawn as paths rather than text: the system fonts lack
-/// these characters, and fallback fonts give them their own size and baseline.
-struct OrgHeadingBullet: Hashable {
-    let level: Int
-    let color: UIColor
-
-    /// A little taller than the heading's capitals. It overhangs the star cell it
-    /// replaces, but stays inside half the kerning, so it cannot reach the title or
-    /// the caret after it.
-    func draw(in context: CGContext, center: CGPoint, capHeight: CGFloat, cellWidth: CGFloat) {
-        let lineWidth = max(1, capHeight * 0.11)
-        let diameter = min(capHeight * 1.2, cellWidth * 1.4)
-        context.saveGState()
-        defer { context.restoreGState() }
-        context.setFillColor(color.cgColor)
-        context.setStrokeColor(color.cgColor)
-        context.setLineWidth(lineWidth)
-
-        func diamond(radius: CGFloat) -> CGPath {
-            let path = CGMutablePath()
-            path.addLines(between: [
-                CGPoint(x: center.x, y: center.y - radius),
-                CGPoint(x: center.x + radius, y: center.y),
-                CGPoint(x: center.x, y: center.y + radius),
-                CGPoint(x: center.x - radius, y: center.y)
-            ])
-            path.closeSubpath()
-            return path
-        }
-
-        switch level {
-        case 1, 2:
-            // Strokes straddle their path; inset it so the ring keeps its diameter.
-            let ring = (diameter - lineWidth) / 2
-            context.strokeEllipse(in: CGRect(
-                x: center.x - ring, y: center.y - ring, width: ring * 2, height: ring * 2
-            ))
-            if level == 1 {
-                let dot = diameter * 0.21
-                context.fillEllipse(in: CGRect(
-                    x: center.x - dot, y: center.y - dot, width: dot * 2, height: dot * 2
-                ))
-            }
-        case 3, 4:
-            // A diamond looks smaller than a circle of the same width. Its mitred
-            // corners reach about one stroke width past the path.
-            let radius = min(diameter * 0.62, cellWidth * 0.7)
-            context.addPath(diamond(radius: radius - lineWidth * 0.7))
-            context.strokePath()
-            if level == 3 {
-                context.addPath(diamond(radius: radius * 0.42))
-                context.fillPath()
-            }
-        default:
-            let radius = diameter / 2
-            context.setLineCap(.round)
-            for spoke in 0..<4 {
-                let angle = CGFloat(spoke) * .pi / 4
-                let offset = CGPoint(x: radius * cos(angle), y: radius * sin(angle))
-                context.move(to: CGPoint(x: center.x - offset.x, y: center.y - offset.y))
-                context.addLine(to: CGPoint(x: center.x + offset.x, y: center.y + offset.y))
-            }
-            context.strokePath()
-        }
-    }
 }
 
 /// Hidden paragraphs still participate in layout and retain their document ranges.
@@ -126,7 +52,7 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
         )
     }
 
-    var foldMarkerRect: CGRect? {
+    private var foldMarkerRect: CGRect? {
         guard let foldMarker,
               let line = textLineFragments.last(where: {
                   !$0.attributedString.attributedSubstring(from: $0.characterRange)
@@ -151,18 +77,14 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
     override func draw(at point: CGPoint, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
-        func fill(_ rect: CGRect, with color: UIColor, corners: UIRectCorner = [], cornerRadius: CGFloat = 0) {
+        func fill(_ rect: CGRect, with color: UIColor, cornerRadius: CGFloat = 0) {
             context.saveGState()
             context.setFillColor(color.cgColor)
             let rect = rect.offsetBy(dx: point.x, dy: point.y)
-            if corners.isEmpty || cornerRadius == 0 {
+            if cornerRadius == 0 {
                 context.fill(rect)
             } else {
-                context.addPath(UIBezierPath(
-                    roundedRect: rect,
-                    byRoundingCorners: corners,
-                    cornerRadii: CGSize(width: cornerRadius, height: cornerRadius)
-                ).cgPath)
+                context.addPath(UIBezierPath(roundedRect: rect, cornerRadius: cornerRadius).cgPath)
                 context.fillPath()
             }
             context.restoreGState()
@@ -174,45 +96,15 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
             for key in [NSAttributedString.Key.orgHighlight, .orgSearchHighlight] {
                 line.attributedString.enumerateAttribute(key, in: line.characterRange) { value, range, _ in
                     guard let color = value as? UIColor else { return }
-                    let corners = (line.attributedString.attribute(
-                        .orgHighlightCorners, at: range.location, effectiveRange: nil
-                    ) as? UInt).map(UIRectCorner.init) ?? .allCorners
                     fill(
-                        Self.highlightRect(for: range, in: line, corners: corners),
+                        Self.highlightRect(for: range, in: line),
                         with: color,
-                        corners: corners,
                         cornerRadius: OrgTheme.highlightCornerRadius
                     )
                 }
             }
         }
         super.draw(at: point, in: context)
-        for line in textLineFragments {
-            line.attributedString.enumerateAttribute(.orgHeadingBullet, in: line.characterRange) { value, range, _ in
-                guard let bullet = value as? OrgHeadingBullet,
-                      let font = line.attributedString.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont
-                else { return }
-                // The bullet takes the last star's glyph cell; its kerning only adds
-                // the gap before the title. Centre it from the baseline rather than
-                // the line box, whose middle depends on the descender and the line
-                // spacing. Halfway between the middles of the cap and x heights sits
-                // optically level with mixed-case titles; the cap height alone reads
-                // slightly high.
-                let bounds = line.typographicBounds
-                let start = line.locationForCharacter(at: range.location).x
-                let width = OrgTheme.markerCellWidth
-                let baseline = bounds.minY + line.glyphOrigin.y
-                bullet.draw(
-                    in: context,
-                    center: CGPoint(
-                        x: point.x + bounds.minX + start + width / 2,
-                        y: point.y + baseline - (font.capHeight + font.xHeight) / 4
-                    ),
-                    capHeight: font.capHeight,
-                    cellWidth: width
-                )
-            }
-        }
         UIGraphicsPushContext(context)
         for line in textLineFragments {
             line.attributedString.enumerateAttribute(.orgListMarkerSymbol, in: line.characterRange) { value, range, _ in
@@ -223,8 +115,8 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
                         weight: .regular
                       ))?.withTintColor(OrgTheme.textColor, renderingMode: .alwaysOriginal) else { return }
                 let start = line.locationForCharacter(at: range.location).x
-                // Centred where a heading's bullet is. A checkbox is wider than
-                // the cell and overhangs it on both sides.
+                // Centred in the marker column. A checkbox is wider than the
+                // cell and overhangs it on both sides.
                 let width = OrgTheme.markerCellWidth
                 let bounds = line.typographicBounds
                 // Optically align the symbol with the label rather than the line box.
@@ -233,32 +125,6 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
                     x: point.x + bounds.minX + start + (width - image.size.width) / 2,
                     y: point.y + bounds.midY - image.size.height / 2 + markerVerticalOffset,
                     width: image.size.width, height: image.size.height
-                ))
-            }
-        }
-        for line in textLineFragments {
-            line.attributedString.enumerateAttribute(.orgTargetSymbol, in: line.characterRange) { value, range, _ in
-                guard value != nil else { return }
-                let marker = OrgTheme.targetMarker
-                let start: CGFloat
-                if value as? String == "inline" {
-                    let kern = (line.attributedString.attribute(
-                        .kern, at: range.location, effectiveRange: nil
-                    ) as? NSNumber)?.doubleValue ?? 0
-                    // TextKit splits extra kerning across the insertion point.
-                    // Back up by half to reach the preceding glyph's visual edge.
-                    start = line.locationForCharacter(at: NSMaxRange(range)).x - kern / 2
-                } else {
-                    let precedingKern = range.location > line.characterRange.location
-                        ? (line.attributedString.attribute(
-                            .kern, at: range.location - 1, effectiveRange: nil
-                        ) as? NSNumber)?.doubleValue ?? 0
-                        : 0
-                    start = line.locationForCharacter(at: range.location).x + precedingKern / 2
-                }
-                marker.draw(at: CGPoint(
-                    x: point.x + line.typographicBounds.minX + start,
-                    y: point.y + line.typographicBounds.midY - marker.size().height / 2
                 ))
             }
         }
@@ -274,9 +140,7 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
 
     private static var displayScale: CGFloat { max(UITraitCollection.current.displayScale, 1) }
 
-    static func highlightRect(
-        for range: NSRange, in line: NSTextLineFragment, corners: UIRectCorner
-    ) -> CGRect {
+    static func highlightRect(for range: NSRange, in line: NSTextLineFragment) -> CGRect {
         func kern(at location: Int) -> CGFloat {
             guard NSLocationInRange(location, line.characterRange) else { return 0 }
             return (line.attributedString.attribute(
@@ -288,29 +152,10 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
         // character's extra kerning. Recover the glyph edges before adding padding.
         let bounds = line.typographicBounds
         let padding = OrgTheme.highlightHorizontalPadding
-        // A square edge meets its neighbour exactly. Snap it to a device pixel so
-        // the two translucent fills neither overlap nor leave an antialiased seam.
-        let scale = displayScale
-        func snapped(_ x: CGFloat) -> CGFloat { (x * scale).rounded() / scale }
-        let glyphStart = bounds.minX + line.locationForCharacter(at: range.location).x
-            + kern(at: range.location - 1) / 2
-        let glyphEnd = bounds.minX + line.locationForCharacter(at: NSMaxRange(range)).x
-            - kern(at: NSMaxRange(range) - 1) / 2
-        // Joined highlights split the separating space between them.
-        func separatorMidpoint(at location: Int) -> CGFloat? {
-            guard NSLocationInRange(location, line.characterRange),
-                  let scalar = Unicode.Scalar(
-                    (line.attributedString.string as NSString).character(at: location)
-                  ), CharacterSet.whitespaces.contains(scalar) else { return nil }
-            return bounds.minX + (line.locationForCharacter(at: location).x
-                + line.locationForCharacter(at: location + 1).x) / 2
-        }
-        let start = corners.contains(.topLeft)
-            ? glyphStart - padding
-            : snapped(separatorMidpoint(at: range.location - 1) ?? glyphStart)
-        let end = corners.contains(.topRight)
-            ? glyphEnd + padding
-            : snapped(separatorMidpoint(at: NSMaxRange(range) - 1) ?? glyphEnd)
+        let start = bounds.minX + line.locationForCharacter(at: range.location).x
+            + kern(at: range.location - 1) / 2 - padding
+        let end = bounds.minX + line.locationForCharacter(at: NSMaxRange(range)).x
+            - kern(at: NSMaxRange(range) - 1) / 2 + padding
         return CGRect(x: start, y: bounds.minY, width: end - start, height: bounds.height)
     }
 }
@@ -394,16 +239,7 @@ enum OrgHighlighter {
         var spaces: [Int] = []
         styled.enumerateAttribute(.orgHighlight, in: NSRange(location: 0, length: styled.length)) { value, run, _ in
             guard value != nil else { return }
-            let corners = (styled.attribute(
-                .orgHighlightCorners, at: run.location, effectiveRange: nil
-            ) as? UInt).map(UIRectCorner.init) ?? .allCorners
-            // A TODO keyword pads into the heading's own gap after its bullet,
-            // which already has room and keeps the title column aligned.
-            let followsHeadingBullet = run.location >= 2 && styled.attribute(
-                .orgHeadingBullet, at: run.location - 2, effectiveRange: nil
-            ) != nil
-            if corners.contains(.topLeft), !followsHeadingBullet { spaces.append(run.location - 1) }
-            if corners.contains(.topRight) { spaces.append(NSMaxRange(run)) }
+            spaces += [run.location - 1, NSMaxRange(run)]
         }
         spaces.forEach(widenSpace)
     }
@@ -466,10 +302,7 @@ enum OrgHighlighter {
                 inLine: line, paragraphLocation: range.location, paragraph: .quoteBody,
                 features: features, selectedRange: selectedRange
             ))
-            styles.append(contentsOf: timestampStyles(
-                OrgTimestamp.timestamps(in: line), paragraphLocation: range.location,
-                features: features, selectedRange: selectedRange
-            ))
+            styles.append(contentsOf: timestampStyles(OrgTimestamp.timestamps(in: line)))
             return styles
         }
     }
@@ -489,10 +322,7 @@ enum OrgHighlighter {
             todoKeywords: todoKeywords,
             features: features,
             selectedRange: selectedRange
-        ) + planningStyles(inLine: line, timestamps: timestamps) + timestampStyles(
-            timestamps, paragraphLocation: paragraphLocation,
-            features: features, selectedRange: selectedRange
-        )
+        ) + planningStyles(inLine: line, timestamps: timestamps) + timestampStyles(timestamps)
     }
 
     private static func lineStyles(
@@ -528,29 +358,26 @@ enum OrgHighlighter {
 
         let headingMatch = OrgHeading(line)
         let headingMarkerRange = headingMatch?.markerRange
-        var styles = headingStyles(
-            match: headingMatch, inLine: line, todoKeywords: todoKeywords, features: features
-        )
-        let bulletRange = OrgEditing.listBulletRange(inLine: line)
-        if let markerRange = OrgEditing.checkboxMarkerRange(inLine: line) {
+        var styles = headingStyles(match: headingMatch, inLine: line, todoKeywords: todoKeywords)
+        let marker = headingMatch == nil ? OrgEditing.listMarker(inLine: line) : nil
+        if let marker, let box = marker.box {
             var attributes: [NSAttributedString.Key: Any] = [.font: OrgTheme.monospacedBodyFont]
             if features.nativeCheckboxes {
-                let state = nsLine.substring(with: markerRange)
+                let state = nsLine.substring(with: box)
                 attributes[.orgListMarkerSymbol] = features.checkboxStyle.symbol(for: state)
                 attributes[.foregroundColor] = UIColor.clear
                 // Spread across the marker's three characters, so none of them
                 // collapses and the caret can still pass through it.
-                attributes[.kern] = OrgTheme.listMarkerKern(for: state) / CGFloat(markerRange.length)
-            }
-            styles.append(Style(range: markerRange, attributes: attributes))
-            if features.nativeCheckboxes, let bulletRange {
+                attributes[.kern] = OrgTheme.listMarkerKern(for: state) / CGFloat(box.length)
                 // Collapse the bullet and its spacing, preserving the source text.
                 styles.append(Style(
-                    range: NSRange(location: bulletRange.location, length: markerRange.location - bulletRange.location),
+                    range: NSRange(location: marker.range.location, length: box.location - marker.range.location),
                     attributes: [.font: OrgTheme.hiddenMarkerFont, .foregroundColor: UIColor.clear]
                 ))
             }
-        } else if let bulletRange {
+            styles.append(Style(range: box, attributes: attributes))
+        } else if let marker {
+            let bulletRange = NSRange(location: marker.range.location, length: 1)
             let bullet = nsLine.substring(with: bulletRange)
             styles.append(Style(range: bulletRange, attributes: [
                 .font: OrgTheme.monospacedBodyFont,
@@ -559,9 +386,9 @@ enum OrgHighlighter {
                 .orgListMarkerSymbol: bullet == "+" ? "plus" : "minus"
             ]))
         }
-        if let bulletRange, bulletRange.location > 0 {
+        if let marker, marker.range.location > 0 {
             styles.append(Style(
-                range: NSRange(location: 0, length: bulletRange.location),
+                range: NSRange(location: 0, length: marker.range.location),
                 attributes: [.font: OrgTheme.monospacedBodyFont, .kern: OrgTheme.listIndentKern]
             ))
         }
@@ -604,43 +431,11 @@ enum OrgHighlighter {
                 styles.append(Style(range: marker.range, attributes: attributes))
             }
         }
+        // As in Org, a target is underlined with its brackets in view.
         for target in OrgLinks.targets(in: line) {
-            let markers = hiddenMarkerStyles(
-                opening: NSRange(location: target.range.location, length: 2),
-                closing: NSRange(location: NSMaxRange(target.nameRange), length: 2),
-                markupRange: target.range, paragraphLocation: paragraphLocation,
-                features: features, selectedRange: selectedRange
-            )
-            styles.append(Style(range: target.range, attributes: OrgTheme.highlightAttributes(
-                font: OrgTheme.bodyFont, color: OrgTheme.doneColor
-            )))
-            styles.append(contentsOf: markers)
-            let font = OrgTheme.highlightFont(for: OrgTheme.bodyFont)
-            let width = OrgTheme.targetMarker.size().width
-            if markers.isEmpty {
-                // Reserve an inline cell for the icon between `<<` and the name.
-                styles.append(Style(
-                    range: NSRange(location: target.nameRange.location - 1, length: 1),
-                    attributes: [.font: font, .orgTargetSymbol: "inline", .kern: width]
-                ))
-            } else {
-                // Hidden delimiters collapse into the icon's ordinary glyph cell.
-                styles.append(Style(
-                    range: NSRange(location: target.nameRange.location - 1, length: 1),
-                    attributes: [.kern: 0]
-                ))
-                // A normal glyph cell avoids unstable caret geometry from putting
-                // a large kern on the nearly zero-sized hidden-marker font.
-                let glyphWidth = OrgTheme.width(of: "<", in: font)
-                styles.append(Style(
-                    range: NSRange(location: target.range.location, length: 1),
-                    attributes: [
-                        .font: font,
-                        .orgTargetSymbol: "replacement",
-                        .kern: width - glyphWidth
-                    ]
-                ))
-            }
+            styles.append(Style(range: target.range, attributes: [
+                .underlineStyle: NSUnderlineStyle.single.rawValue
+            ]))
         }
         return styles
     }
@@ -677,53 +472,17 @@ enum OrgHighlighter {
         pattern: #"^[ \t]+(SCHEDULED:|DEADLINE:|CLOSED:)[ \t]*$"#
     )
 
-    private static func timestampStyles(
-        _ timestamps: [OrgTimestamp], paragraphLocation: Int,
-        features: OrgFeatures, selectedRange: NSRange?
-    ) -> [Style] {
-        var styles: [Style] = []
-        for timestamp in timestamps {
-            // The brackets stay inside the highlights whether shown or hidden. As
-            // in Org Modern, the date takes the separator and the time a stronger
-            // background, and the two join into one highlight.
-            let range = timestamp.range
-            let color = timestamp.isActive ? OrgTheme.activeTimestampColor : OrgTheme.inactiveTimestampColor
-            let dateAttributes = OrgTheme.highlightAttributes(font: OrgTheme.bodyFont, color: color)
-            if let time = timestamp.timeRange {
-                styles.append(Style(
-                    range: NSRange(location: range.location, length: time.location - range.location),
-                    attributes: dateAttributes.merging([
-                        .orgHighlightCorners: UIRectCorner([.topLeft, .bottomLeft]).rawValue
-                    ]) { $1 }
-                ))
-                styles.append(Style(range: NSRange(
-                    location: time.location, length: NSMaxRange(range) - time.location
-                ), attributes: OrgTheme.highlightAttributes(
-                    font: OrgTheme.taskKeywordFont, color: color, opacity: OrgTheme.strongHighlightOpacity
-                ).merging([
-                    .orgHighlightCorners: UIRectCorner([.topRight, .bottomRight]).rawValue
-                ]) { $1 }))
-            } else {
-                styles.append(Style(range: range, attributes: dateAttributes))
-            }
-            if features.hideEmphasisMarkers && !selection(
-                selectedRange, touches: range, paragraphLocation: paragraphLocation
-            ) {
-                for location in [range.location, NSMaxRange(range) - 1] {
-                    styles.append(Style(range: NSRange(location: location, length: 1), attributes: [
-                        .font: OrgTheme.hiddenMarkerFont, .foregroundColor: UIColor.clear
-                    ]))
-                }
-            }
+    private static func timestampStyles(_ timestamps: [OrgTimestamp]) -> [Style] {
+        timestamps.map { timestamp in
+            Style(range: timestamp.range, attributes: [.foregroundColor: timestamp.isActive
+                ? OrgTheme.activeTimestampColor : OrgTheme.inactiveTimestampColor])
         }
-        return styles
     }
 
     private static func headingStyles(
         match: OrgHeading?,
         inLine line: String,
-        todoKeywords: OrgTodoKeywords,
-        features: OrgFeatures
+        todoKeywords: OrgTodoKeywords
     ) -> [Style] {
         let nsLine = line as NSString
         guard let match else { return [] }
@@ -738,41 +497,14 @@ enum OrgHighlighter {
 
         // Org colours the whole headline, stars included, by depth.
         let color = isDone ? OrgTheme.doneHeadingColor : OrgTheme.headingColor(for: level)
-        var styles = [
-            Style(
-                range: match.range,
-                attributes: [.font: OrgTheme.headingFont(), .foregroundColor: color]
-            )
-        ]
-        if features.headingBullets {
-            // Leading stars collapse, leaving every bullet at the margin. The last
-            // star takes a fixed-width cell that fits the bullet drawn in it; the
-            // face shares the heading's vertical metrics. Kerning widens the gap
-            // before the title. On the star rather than the space, it keeps the
-            // caret before the title on its first letter, and the caret after the
-            // star, halfway into the kerning, still clears the bullet.
-            let font = OrgTheme.headingFont(monospaced: true)
-            let lastStar = NSMaxRange(match.markerRange) - 1
-            styles.append(Style(
-                range: NSRange(location: match.markerRange.location, length: lastStar - match.markerRange.location),
-                attributes: [.font: OrgTheme.hiddenMarkerFont, .foregroundColor: UIColor.clear]
-            ))
-            styles.append(Style(range: NSRange(location: lastStar, length: 1), attributes: [
-                .font: font,
-                .kern: OrgTheme.headingMarkerKern,
-                .foregroundColor: UIColor.clear,
-                .orgHeadingBullet: OrgHeadingBullet(level: level, color: color)
-            ]))
-        }
-
-        guard keywordRange.location != NSNotFound else { return styles }
-
-        let keywordColor = isDone ? OrgTheme.doneColor : OrgTheme.todoColor
-        styles.append(Style(
-            range: keywordRange,
-            attributes: OrgTheme.highlightAttributes(font: OrgTheme.taskKeywordFont, color: keywordColor)
-        ))
-        return styles
+        let heading = Style(
+            range: match.range,
+            attributes: [.font: OrgTheme.headingFont(), .foregroundColor: color]
+        )
+        guard keywordRange.location != NSNotFound else { return [heading] }
+        return [heading, Style(range: keywordRange, attributes: [
+            .foregroundColor: isDone ? OrgTheme.doneColor : OrgTheme.todoColor
+        ])]
     }
 
     private static func emphasisStyles(

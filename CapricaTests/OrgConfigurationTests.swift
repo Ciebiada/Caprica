@@ -98,11 +98,6 @@ final class OrgConfigurationTests: XCTestCase {
         XCTAssertFalse(try OrgConfiguration.evaluate("#+BEGIN_SRC js\nconfig.setFeature('nativeCheckboxes', false);\n#+END_SRC").features.nativeCheckboxes)
     }
 
-    func testHeadingBulletsDefaultAndOptOut() throws {
-        XCTAssertTrue(try OrgConfiguration.evaluate("").features.headingBullets)
-        XCTAssertFalse(try OrgConfiguration.evaluate("#+BEGIN_SRC js\nconfig.setFeature('headingBullets', false);\n#+END_SRC").features.headingBullets)
-    }
-
     func testCheckboxStylesAndDefault() throws {
         for style in OrgFeatures.CheckboxStyle.allCases {
             let result = try OrgConfiguration.evaluate("#+BEGIN_SRC js\nconfig.setCheckboxStyle('\(style.rawValue)');\n#+END_SRC")

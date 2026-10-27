@@ -84,7 +84,7 @@ enum OrgTheme {
     }
 
     /// UIKit has no invisible-glyph attribute that also removes a glyph's advance.
-    /// A nearly zero-sized font gives Org Modern's hidden marker treatment while the
+    /// A nearly zero-sized font hides a marker, as Org's hidden emphasis markers do, while the
     /// original characters remain in the text storage for editing, copying and save.
     static let hiddenMarkerFont = UIFont.systemFont(ofSize: 0.01)
 
@@ -101,27 +101,27 @@ enum OrgTheme {
         return style
     }()
 
-    /// Heading bullets, list bullets and native checkboxes share one column: each
-    /// is centred in the cell of a heading's last star, and every title or item
-    /// starts `markerTextOffset` after the cell's leading edge.
+    /// List bullets and native checkboxes share one column: each is centred in a
+    /// cell one bold monospaced character wide, and every item's text starts
+    /// `markerTextOffset` after the cell's leading edge.
     static var markerCellWidth: CGFloat { width(of: "*", in: headingFont(monospaced: true)) }
 
-    /// How far a checkbox's or fold marker's tap target reaches past what is drawn.
+    /// How far a checkbox's or heading's tap target reaches past its characters.
     static let markerHitOutset: CGFloat = 6
 
-    /// How far a marker's tap target reaches left of the marker column: over the
-    /// half of a checkbox that overhangs the margin, plus the outset.
+    /// How far a checkbox's tap target reaches left of the marker column: over the
+    /// half of the box that overhangs the margin, plus the outset.
     static var markerHitLeading: CGFloat { markerCellWidth / 2 + markerHitOutset }
 
-    /// The extra space between a heading's star cell and its title.
-    static var headingMarkerKern: CGFloat { headingFont().pointSize * 0.4 }
+    /// The extra room between the marker cell's following space and the item's text.
+    private static var markerGap: CGFloat { headingFont().pointSize * 0.4 }
 
     static var markerTextOffset: CGFloat {
-        markerCellWidth + headingMarkerKern + width(of: " ", in: headingFont())
+        markerCellWidth + markerGap + width(of: " ", in: headingFont())
     }
 
     /// Kerning that makes a list marker and its following space span the marker
-    /// column, so the item's text starts where a heading's title does.
+    /// column, so the item's text starts `markerTextOffset` after the column's edge.
     static func listMarkerKern(for marker: String) -> CGFloat {
         markerTextOffset - width(of: " ", in: bodyFont) - width(of: marker, in: monospacedBodyFont)
     }
@@ -191,14 +191,6 @@ enum OrgTheme {
     static var searchHighlightColor: UIColor {
         highlightBackground(for: .systemYellow, opacity: strongHighlightOpacity)
     }
-    /// Force text presentation rather than emoji, including the label separator.
-    /// The marker sits inside the target's highlight, so it shares its text size.
-    static var targetMarker: NSAttributedString {
-        NSAttributedString(string: "↪\u{FE0E} ", attributes: [
-            .font: highlightFont(for: bodyFont), .foregroundColor: doneColor
-        ])
-    }
-
     /// Highlights extend this far past their text, as in Notes, reaching into the
     /// neighbouring spaces.
     nonisolated static let highlightHorizontalPadding: CGFloat = 3.5
@@ -214,26 +206,22 @@ enum OrgTheme {
 
     private static var highlightFonts: [UIFont: UIFont] = [:]
 
-    /// `font` reduced for a highlight.
-    static func highlightFont(for font: UIFont) -> UIFont {
-        if let small = highlightFonts[font] { return small }
-        let small = font.withSize(font.pointSize * highlightTextScale)
-        highlightFonts[font] = small
-        return small
-    }
-
     /// Text set in `font`, reduced and tinted with `color` over a wash of it. The
     /// text is raised so its capitals stay centred in the highlight, which still
     /// spans the full-size line.
-    static func highlightAttributes(
-        font: UIFont, color: UIColor, opacity: CGFloat = 0.2
-    ) -> [NSAttributedString.Key: Any] {
-        let small = highlightFont(for: font)
+    static func highlightAttributes(font: UIFont, color: UIColor) -> [NSAttributedString.Key: Any] {
+        let small: UIFont
+        if let cached = highlightFonts[font] {
+            small = cached
+        } else {
+            small = font.withSize(font.pointSize * highlightTextScale)
+            highlightFonts[font] = small
+        }
         return [
             .font: small,
             .baselineOffset: (font.capHeight - small.capHeight) / 2,
             .foregroundColor: color,
-            .orgHighlight: highlightBackground(for: color, opacity: opacity)
+            .orgHighlight: highlightBackground(for: color)
         ]
     }
 
@@ -257,10 +245,6 @@ enum OrgTheme {
             let resolved = tint.resolvedColor(with: traits)
             return resolved.withAlphaComponent(resolved.cgColor.alpha * opacity)
         }
-    }
-
-    static var taskKeywordFont: UIFont {
-        .systemFont(ofSize: bodyFont.pointSize, weight: .semibold)
     }
 
     private struct Palette {

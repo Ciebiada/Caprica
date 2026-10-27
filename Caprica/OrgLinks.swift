@@ -10,7 +10,6 @@ enum OrgLinks {
 
     struct Target {
         let range: NSRange
-        let nameRange: NSRange
         let name: String
     }
 
@@ -29,8 +28,7 @@ enum OrgLinks {
         return matches(targetExpression, in: line).filter { match in
             !links.contains { NSIntersectionRange($0.range, match.range).length > 0 }
         }.map {
-            Target(range: $0.range, nameRange: $0.range(at: 1),
-                   name: text.substring(with: $0.range(at: 1)))
+            Target(range: $0.range, name: text.substring(with: $0.range(at: 1)))
         }
     }
 

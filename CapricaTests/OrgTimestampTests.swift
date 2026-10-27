@@ -15,13 +15,10 @@ final class OrgTimestampTests: XCTestCase {
         XCTAssertEqual(strings("* TODO Call <2026-11-10 Tue +1m> and <2026-11-11>"), ["<2026-11-10 Tue +1m>", "<2026-11-11>"])
     }
 
-    func testDateAndTimeAreSplitAndKindFollowsBrackets() throws {
-        let line = "😀 <2026-11-10 Tue 9:00-10:30 +1w> [2026-10-13 Tue]" as NSString
-        let timestamps = OrgTimestamp.timestamps(in: line as String)
-        XCTAssertEqual(timestamps.map(\.isActive), [true, false])
-        let time = try XCTUnwrap(timestamps.first?.timeRange)
-        XCTAssertEqual(line.substring(with: time), "9:00-10:30 +1w")
-        XCTAssertNil(try XCTUnwrap(timestamps.last).timeRange)
+    func testTimesAndRepeatersBelongToTheTimestampAndKindFollowsBrackets() {
+        let line = "😀 <2026-11-10 Tue 9:00-10:30 +1w> [2026-10-13 Tue]"
+        XCTAssertEqual(strings(line), ["<2026-11-10 Tue 9:00-10:30 +1w>", "[2026-10-13 Tue]"])
+        XCTAssertEqual(OrgTimestamp.timestamps(in: line).map(\.isActive), [true, false])
     }
 
     func testMismatchedBracketsAndLinksAreNotTimestamps() {

@@ -105,7 +105,7 @@ final class OrgEditingTests: XCTestCase {
                        "#+TODO: NEXT | FINISHED\n* FINISHED Title\nCLOSED: [2026-09-15 Tue 01:30]")
     }
 
-    func testCheckboxMarkerRangeCoversOnlyTheThreeCharacterCell() {
+    func testCheckboxBoxCoversOnlyTheThreeCharacterCell() {
         let cases: [(String, NSRange?)] = [
             ("- [ ] Open", NSRange(location: 2, length: 3)),
             ("  + [X] Done", NSRange(location: 4, length: 3)),
@@ -117,8 +117,39 @@ final class OrgEditingTests: XCTestCase {
         ]
 
         for (line, expected) in cases {
-            XCTAssertEqual(OrgEditing.checkboxMarkerRange(inLine: line), expected, line)
+            XCTAssertEqual(OrgEditing.listMarker(inLine: line)?.box, expected, line)
         }
+    }
+
+    func testListMarkerSpansThePrefixUpToTheItemsText() {
+        typealias Marker = OrgEditing.ListMarker
+        let cases: [(String, Marker?)] = [
+            ("  - Item", Marker(range: NSRange(location: 2, length: 2), box: nil)),
+            ("\t+ [X]  Done\r\n", Marker(
+                range: NSRange(location: 1, length: 7), box: NSRange(location: 3, length: 3)
+            )),
+            ("- [ ]", Marker(
+                range: NSRange(location: 0, length: 5), box: NSRange(location: 2, length: 3)
+            )),
+            ("* Heading", nil),
+            ("  * Indented stars", nil),
+            ("*Bold*", nil),
+            ("Text", nil)
+        ]
+
+        for (line, expected) in cases {
+            XCTAssertEqual(OrgEditing.listMarker(inLine: line), expected, line)
+        }
+    }
+
+    func testListMarkersAreRenderedByTheirFeatures() throws {
+        let bullet = try XCTUnwrap(OrgEditing.listMarker(inLine: "- Item"))
+        let checkbox = try XCTUnwrap(OrgEditing.listMarker(inLine: "- [ ] Task"))
+        let plain = OrgFeatures(nativeCheckboxes: false)
+
+        XCTAssertTrue(checkbox.isRendered(with: .default))
+        XCTAssertFalse(checkbox.isRendered(with: plain))
+        XCTAssertTrue(bullet.isRendered(with: plain))
     }
 
     func testTappingCheckboxStateTogglesItAndPreservesSelection() throws {
@@ -131,7 +162,7 @@ final class OrgEditingTests: XCTestCase {
         ]
 
         for (text, expected) in cases {
-            let markerRange = try XCTUnwrap(OrgEditing.checkboxMarkerRange(inLine: text))
+            let markerRange = try XCTUnwrap(OrgEditing.listMarker(inLine: text)?.box)
             let edit = OrgEditing.checkboxToggleEdit(
                 in: text as NSString,
                 markerRange: markerRange,

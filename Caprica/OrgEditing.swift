@@ -73,28 +73,37 @@ enum OrgEditing {
             && prefixEndingAtCaret(in: text, caret: selectedRange.location) != nil
     }
 
-    /// The list bullet itself, excluding indentation and following whitespace.
-    static func listBulletRange(inLine line: String) -> NSRange? {
-        guard let prefix = prefix(in: line), prefix.isList else { return nil }
-        return NSRange(location: prefix.indentation.utf16.count, length: 1)
+    /// A list item's leading marker: a bullet, or a checkbox and its bullet. Once
+    /// drawn as a symbol it stands apart from the text: the caret does not enter it,
+    /// and a tap on a checkbox toggles it instead of placing the caret.
+    struct ListMarker: Equatable {
+        /// From the marker's first character to where the line's own text begins.
+        /// Indentation stays outside it.
+        let range: NSRange
+        /// A checkbox's three-character `[ ]` cell, excluding its bullet and
+        /// whitespace. `nil` for a plain bullet.
+        let box: NSRange?
+
+        /// Whether the editor draws this marker in place of its characters.
+        func isRendered(with features: OrgFeatures) -> Bool {
+            box == nil || features.nativeCheckboxes
+        }
     }
 
-    /// The three-character checkbox marker on a line, excluding its bullet and
-    /// surrounding whitespace by default. Interaction can include trailing spacing
-    /// so the hit target and caret boundary end where the item's text begins.
-    static func checkboxMarkerRange(
-        inLine line: String, includingTrailingWhitespace: Bool = false
-    ) -> NSRange? {
-        let contentEnd = line.firstIndex { $0 == "\r" || $0 == "\n" } ?? line.endIndex
-        let lineContent = String(line[..<contentEnd])
-        guard let prefix = prefix(in: lineContent),
-              case .checkbox = prefix.kind,
-              let bracket = prefix.matchedText.firstIndex(of: "[") else {
+    static func listMarker(inLine line: String) -> ListMarker? {
+        let contentEnd = line.firstIndex(where: \.isNewline) ?? line.endIndex
+        guard let prefix = prefix(in: String(line[..<contentEnd])) else { return nil }
+        let start = prefix.indentation.utf16.count
+        let range = NSRange(location: start, length: prefix.marker.utf16.count)
+        switch prefix.kind {
+        case .heading:
             return nil
+        case .bullet:
+            return ListMarker(range: range, box: nil)
+        case .checkbox:
+            let bracket = prefix.marker.prefix { $0 != "[" }.utf16.count
+            return ListMarker(range: range, box: NSRange(location: start + bracket, length: 3))
         }
-        let start = prefix.matchedText[..<bracket].utf16.count
-        return NSRange(location: start, length: includingTrailingWhitespace
-            ? prefix.matchedText.utf16.count - start : 3)
     }
 
     /// Produces the single-character edit for tapping an empty or non-empty checkbox.

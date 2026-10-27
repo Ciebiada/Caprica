@@ -38,10 +38,6 @@ nonisolated struct OrgFeatures: Equatable, Sendable, Codable {
     /// Render Org checkbox markers with native SF Symbols, preserving the source text.
     var nativeCheckboxes = true
 
-    /// Draw heading stars as one of Org Modern's ◉ ○ ◈ ◇ ✳ bullets, hiding the leading
-    /// stars. The stars remain in the plain-text document.
-    var headingBullets = true
-
     enum CheckboxStyle: String, CaseIterable, Sendable, Codable {
         case squareFilled = "square-filled"
         case square

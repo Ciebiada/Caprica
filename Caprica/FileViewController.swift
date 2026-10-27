@@ -45,7 +45,6 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             updateAutocapitalization()
             if features.hideEmphasisMarkers != oldValue.hideEmphasisMarkers
                 || features.nativeCheckboxes != oldValue.nativeCheckboxes
-                || features.headingBullets != oldValue.headingBullets
                 || features.checkboxStyle != oldValue.checkboxStyle {
                 invalidateHighlighting()
                 textView.setNeedsLayout()
@@ -431,8 +430,8 @@ final class FileViewController: UIViewController, UITextViewDelegate,
     }
 
     /// Every caret move lands here, including hardware-keyboard navigation and the
-    /// ones `apply(_:)` makes. Keep it out of invisible folds and native checkbox
-    /// syntax, and keep the keyboard's shift state honest.
+    /// ones `apply(_:)` makes. Keep it out of invisible folds and rendered list
+    /// markers, and keep the keyboard's shift state honest.
     func textViewDidChangeSelection(_ textView: UITextView) {
         if let anchor = expandedSectionAnchor, anchor.selection != textView.selectedRange {
             releaseExpandedSectionAnchor()
@@ -448,20 +447,17 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         }
         let selection = textView.selectedRange
         let string = textView.textStorage.mutableString
-        if features.nativeCheckboxes, selection.length == 0, selection.location < string.length {
+        if selection.length == 0, selection.location < string.length {
             let lineRange = string.lineRange(for: selection)
-            let line = string.substring(with: lineRange)
-            if let marker = OrgEditing.checkboxMarkerRange(inLine: line, includingTrailingWhitespace: true),
-               let bullet = OrgEditing.listBulletRange(inLine: line),
+            if let marker = OrgEditing.listMarker(inLine: string.substring(with: lineRange)),
+               marker.isRendered(with: features),
+               NSLocationInRange(selection.location - lineRange.location, marker.range),
                case .ordinary = OrgBlockParser.paragraph(
                    for: lineRange, in: string, cache: blockStateCache
                ) {
-                let contentStart = lineRange.location + NSMaxRange(marker)
-                if selection.location >= lineRange.location + bullet.location,
-                   selection.location < contentStart {
-                    textView.selectedRange = NSRange(location: contentStart, length: 0)
-                    return
-                }
+                let contentStart = lineRange.location + NSMaxRange(marker.range)
+                textView.selectedRange = NSRange(location: contentStart, length: 0)
+                return
             }
         }
         updateMarkerVisibility()
@@ -475,20 +471,18 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         releaseExpandedSectionAnchor()
         let point = touch.location(in: textView)
         if gestureRecognizer === markerTapGestureRecognizer {
-            return foldMarkerHeading(at: point) != nil || checkboxMarkerRange(at: point) != nil
-                || link(at: point) != nil
+            return markerAction(at: point) != nil || link(at: point) != nil
         }
         return true
     }
 
     @objc private func didTapMarker(_ gestureRecognizer: UITapGestureRecognizer) {
         let point = gestureRecognizer.location(in: textView)
-        if let heading = foldMarkerHeading(at: point) {
+        switch markerAction(at: point) {
+        case let .fold(heading):
             pendingShortcut = nil
             toggleFold(heading, animated: true)
-        } else if let link = link(at: point) {
-            followLink(link.destination)
-        } else if let markerRange = checkboxMarkerRange(at: point) {
+        case let .toggleCheckbox(markerRange):
             pendingShortcut = nil
             let edit = OrgEditing.checkboxToggleEdit(
                 in: textView.textStorage.mutableString,
@@ -504,6 +498,8 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             if checks {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
+        case nil:
+            if let link = link(at: point) { followLink(link.destination) }
         }
     }
 
@@ -662,80 +658,65 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         )
     }
 
-    private func foldMarkerHeading(at point: CGPoint) -> OrgFolding.Heading? {
-        guard foldState.hasFoldMarkers,
-              let layoutManager = textView.textLayoutManager,
-              let contentManager = layoutManager.textContentManager,
-              let viewportRange = layoutManager.textViewportLayoutController.viewportRange else {
-            return nil
-        }
-        let containerPoint = CGPoint(
-            x: point.x - textView.textContainerInset.left,
-            y: point.y - textView.textContainerInset.top
-        )
-        // As wide as a checkbox's target, reaching into the empty space after the
-        // title rather than over its end.
-        let outset = OrgTheme.markerHitOutset
-        let width = OrgTheme.markerHitLeading + OrgTheme.markerTextOffset
-        var heading: OrgFolding.Heading?
-        layoutManager.enumerateTextLayoutFragments(from: viewportRange.location, options: []) { fragment in
-            guard fragment.layoutFragmentFrame.minY <= containerPoint.y + outset else { return false }
-            guard let fragment = fragment as? TaskTextLayoutFragment,
-                  let marker = fragment.foldMarkerRect,
-                  CGRect(x: marker.minX - outset, y: marker.minY - outset,
-                         width: width, height: marker.height + 2 * outset)
-                    .offsetBy(dx: fragment.layoutFragmentFrame.minX,
-                              dy: fragment.layoutFragmentFrame.minY).contains(containerPoint) else {
-                return true
-            }
-            let offset = contentManager.offset(
-                from: contentManager.documentRange.location,
-                to: fragment.rangeInElement.location
-            )
-            heading = self.foldState.heading(
-                at: offset,
-                in: self.textView.textStorage.mutableString,
-                blockStateCache: self.blockStateCache
-            )
-            return false
-        }
-        return heading
+    private enum MarkerAction {
+        case fold(OrgFolding.Heading)
+        case toggleCheckbox(NSRange)
     }
 
-    /// Maps a marker and its trailing spacing back to its plain-text range. The
-    /// closest character alone is not enough: TextKit also returns one for taps in
-    /// the empty space after a short line.
-    private func checkboxMarkerRange(at point: CGPoint) -> NSRange? {
+    /// What tapping a line's marker at `point` does: a checkbox toggles, and the
+    /// stars of a heading with something to fold cycle its fold. The closest
+    /// character alone is not enough: TextKit also returns one for taps in the empty
+    /// space after a short line.
+    private func markerAction(at point: CGPoint) -> MarkerAction? {
+        guard let lineRange = visibleLineRange(at: point) else { return nil }
+        let string = textView.textStorage.mutableString
+        let line = string.substring(with: lineRange)
+        // The target reaches a little past the marker, but stops where the line's
+        // text starts. A checkbox is centred on the marker column and wider than
+        // it, overhanging the margin, so its target reaches over that too.
+        let hitRange: NSRange
+        let leadingOutset: CGFloat
+        let box: NSRange?
+        if let stars = OrgHeading(line)?.prefixRange {
+            (hitRange, leadingOutset, box) = (stars, OrgTheme.markerHitOutset, nil)
+        } else if let marker = OrgEditing.listMarker(inLine: line), let markerBox = marker.box {
+            hitRange = NSRange(location: markerBox.location, length: NSMaxRange(marker.range) - markerBox.location)
+            (leadingOutset, box) = (OrgTheme.markerHitLeading, markerBox)
+        } else {
+            return nil
+        }
+        let outset = OrgTheme.markerHitOutset
+        guard let textRange = textRange(for: NSRange(
+                  location: lineRange.location + hitRange.location, length: hitRange.length
+              )),
+              textView.firstRect(for: textRange)
+                .inset(by: UIEdgeInsets(top: -outset, left: -leadingOutset,
+                                        bottom: -outset, right: 0))
+                .contains(point),
+              // Markers are only drawn in ordinary text, so only there do they respond.
+              case .ordinary = OrgBlockParser.paragraph(
+                  for: lineRange, in: string, cache: blockStateCache
+              ) else { return nil }
+        if let box {
+            return .toggleCheckbox(NSRange(location: lineRange.location + box.location, length: box.length))
+        }
+        return foldState.heading(
+            at: lineRange.location, in: string, blockStateCache: blockStateCache
+        ).map(MarkerAction.fold)
+    }
+
+    /// The line closest to `point`, unless a fold hides it.
+    private func visibleLineRange(at point: CGPoint) -> NSRange? {
         guard let position = textView.closestPosition(to: point) else { return nil }
         let offset = textView.offset(from: textView.beginningOfDocument, to: position)
-        let string = textView.textStorage.mutableString
-
-        let lineRange = string.lineRange(for: NSRange(location: offset, length: 0))
-        // Checkboxes are only drawn in ordinary text, so only there do they respond.
-        guard case .ordinary = OrgBlockParser.paragraph(
-            for: lineRange, in: string, cache: blockStateCache
-        ), let marker = OrgEditing.checkboxMarkerRange(
-            inLine: string.substring(with: lineRange), includingTrailingWhitespace: true
-        ) else { return nil }
-        let hitRange = NSRange(location: lineRange.location + marker.location, length: marker.length)
-        // The box is wider than the marker column and overhangs the margin. The
-        // target reaches a little further, but stops where the item's text starts.
-        let outset = OrgTheme.markerHitOutset
-        guard let textRange = textRange(for: hitRange),
-              textView.firstRect(for: textRange)
-                .inset(by: UIEdgeInsets(top: -outset, left: -OrgTheme.markerHitLeading,
-                                        bottom: -outset, right: 0))
-                .contains(point) else { return nil }
-        return NSRange(location: hitRange.location, length: 3)
+        guard !foldState.isHidden(offset) else { return nil }
+        return textView.textStorage.mutableString.lineRange(for: NSRange(location: offset, length: 0))
     }
 
     private func link(at point: CGPoint) -> OrgLinks.Link? {
-        guard let position = textView.closestPosition(to: point) else { return nil }
-        let offset = textView.offset(from: textView.beginningOfDocument, to: position)
+        guard let paragraph = visibleLineRange(at: point) else { return nil }
         let string = textView.textStorage.mutableString
-        let paragraph = string.lineRange(for: NSRange(location: offset, length: 0))
-        guard !foldState.isHidden(offset),
-              OrgLinks.supportsLinks(in: paragraph, text: string, cache: blockStateCache) else { return nil }
+        guard OrgLinks.supportsLinks(in: paragraph, text: string, cache: blockStateCache) else { return nil }
         for link in OrgLinks.links(in: string.substring(with: paragraph)) {
             let range = NSRange(location: paragraph.location + link.range.location, length: link.range.length)
             guard let textRange = textRange(for: range) else { continue }

@@ -36,7 +36,7 @@ config.setFontSize(17);
 
 Features are enabled by default. Use config.setFeature with one of:
 prefixShortcuts, checkboxShortcut, autocapitalization, hideEmphasisMarkers,
-logDone, dragToReorder, animations, nativeCheckboxes, or headingBullets.
+logDone, dragToReorder, animations, or nativeCheckboxes.
 
 animations plays folding, TODO states, and checkboxes as short transitions.
 Set it to false to have them change at once. With Reduce Motion turned on in
@@ -46,12 +46,6 @@ nativeCheckboxes renders list checkboxes with Apple SF Symbols and hides their
 list bullets while preserving nesting indentation. Set it to false
 to display the plain [ ], [X], and [-] markers instead. Tapping still toggles
 the checkbox, and files always keep their plain Org text.
-
-headingBullets draws heading stars as bullets, the way Org Modern does:
-◉ ○ ◈ ◇ for the first four levels and ✳ for the deeper ones. Leading stars
-are hidden, so every heading starts at the margin. Stars turn into a bullet
-once a space follows them. Set it to false to display the plain * stars
-instead.
 
 #+BEGIN_SRC js
 config.setFeature("dragToReorder", false);
