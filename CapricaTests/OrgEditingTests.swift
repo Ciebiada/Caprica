@@ -250,6 +250,40 @@ final class OrgEditingTests: XCTestCase {
         }
     }
 
+    func testFirstLetterAfterAPrefixIsCapitalized() {
+        for prefix in ["* ", "** ", "- ", "  + ", "- [ ] ", "before\n- [X] "] {
+            for (typed, expected) in [("i", "I"), ("x", "X"), ("ż", "Ż")] {
+                XCTAssertEqual(OrgEditing.capitalizedReplacement(
+                    for: typed,
+                    in: prefix as NSString,
+                    selectedRange: caret(atEndOf: prefix)
+                ), expected, prefix)
+            }
+        }
+    }
+
+    func testOtherTypingIsNotCapitalized() {
+        for (text, typed) in [("", "i"), ("plain ", "i"), ("- item ", "i"), ("* heading\n", "i"),
+                              ("- ", "I"), ("- ", "1"), ("- ", " "), ("- ", "ab"), ("- ", "ß"),
+                              ("#+BEGIN_SRC sh\n- ", "i")] {
+            XCTAssertNil(OrgEditing.capitalizedReplacement(
+                for: typed,
+                in: text as NSString,
+                selectedRange: caret(atEndOf: text)
+            ), "\(text.debugDescription) + \(typed)")
+        }
+
+        XCTAssertNil(OrgEditing.capitalizedReplacement(
+            for: "i", in: "- " as NSString, selectedRange: NSRange(location: 1, length: 1)
+        ))
+
+        var features = OrgFeatures.default
+        features.autocapitalization = false
+        XCTAssertNil(OrgEditing.capitalizedReplacement(
+            for: "i", in: "- " as NSString, selectedRange: caret(atEndOf: "- "), features: features
+        ))
+    }
+
     func testReturnDoesNotContinueIndentedStarsAsHeadings() {
         for text in ["  * note", "\t* note", "  ** note"] {
             XCTAssertNil(OrgEditing.edit(

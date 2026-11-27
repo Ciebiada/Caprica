@@ -92,6 +92,11 @@ final class OrgConfigurationTests: XCTestCase {
         XCTAssertTrue(result.features.checkboxShortcut)
     }
 
+    func testIndentModeIsOffUntilEnabled() throws {
+        XCTAssertFalse(try OrgConfiguration.evaluate("").features.indentMode)
+        XCTAssertTrue(try OrgConfiguration.evaluate("#+BEGIN_SRC js\nconfig.setFeature('indentMode', true);\n#+END_SRC").features.indentMode)
+    }
+
     func testNativeCheckboxesDefaultAndOptOut() throws {
         XCTAssertTrue(try OrgConfiguration.evaluate("").features.nativeCheckboxes)
         XCTAssertTrue(try OrgConfiguration.evaluate("#+BEGIN_SRC js\nconfig.setFeature('logDone', false);\n#+END_SRC").features.nativeCheckboxes)

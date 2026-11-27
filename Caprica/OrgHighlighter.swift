@@ -26,6 +26,8 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
     var foldMarker: NSAttributedString?
     var sourceBlockBackground: UIColor?
     var sourceBlockWidth: CGFloat = 0
+    /// Where the background starts, so an indented block keeps clear of the margin.
+    var sourceBlockIndent: CGFloat = 0
 
     private var sourceBlockRect: CGRect? {
         guard sourceBlockBackground != nil, sourceBlockWidth > 0 else { return nil }
@@ -45,9 +47,9 @@ final class TaskTextLayoutFragment: NSTextLayoutFragment {
         let top = first.typographicBounds.minY - halfSpacing - pixelOverlap
         let bottom = last.typographicBounds.maxY + halfSpacing + pixelOverlap
         return CGRect(
-            x: -layoutFragmentFrame.minX,
+            x: -layoutFragmentFrame.minX + sourceBlockIndent,
             y: top,
-            width: sourceBlockWidth,
+            width: sourceBlockWidth - sourceBlockIndent,
             height: bottom - top
         )
     }
@@ -185,6 +187,7 @@ enum OrgHighlighter {
         blockStateCache: OrgBlockParser.Cache,
         isFoldedContent: Bool = false,
         features: OrgFeatures = .default,
+        outlineLevel: Int = 0,
         selectedRange: NSRange? = nil,
         searchHighlight: NSRange? = nil
     ) -> NSTextParagraph? {
@@ -205,6 +208,14 @@ enum OrgHighlighter {
                 ))
             }
         }
+        if features.indentMode, !isFoldedContent, outlineLevel > 0 {
+            styles.append(indentStyle(
+                forParagraph: range,
+                in: textStorage.mutableString,
+                blockStateCache: blockStateCache,
+                outlineLevel: outlineLevel
+            ))
+        }
         guard !styles.isEmpty else { return nil }
 
         let styled = NSMutableAttributedString(
@@ -217,6 +228,27 @@ enum OrgHighlighter {
             widenSpaces(besideHighlightsIn: styled)
         }
         return NSTextParagraph(attributedString: styled)
+    }
+
+    /// As in `org-indent-mode`, a section's lines start under its headline's title,
+    /// where the headline's own wrapped lines continue too.
+    private static func indentStyle(
+        forParagraph range: NSRange,
+        in string: NSString,
+        blockStateCache: OrgBlockParser.Cache,
+        outlineLevel: Int
+    ) -> Style {
+        var isHeadline = false
+        if case .ordinary = OrgBlockParser.paragraph(for: range, in: string, cache: blockStateCache) {
+            isHeadline = OrgHeading(string.substring(with: range)) != nil
+        }
+        let wrapped = CGFloat(outlineLevel) * OrgTheme.outlineIndent
+        return Style(range: NSRange(location: 0, length: range.length), attributes: [
+            .paragraphStyle: OrgTheme.indentedParagraphStyle(
+                firstLine: isHeadline ? wrapped - OrgTheme.outlineIndent : wrapped,
+                wrapped: wrapped
+            )
+        ])
     }
 
     /// Widens the spaces beside a highlight's rounded ends, so its edge stays
@@ -358,7 +390,9 @@ enum OrgHighlighter {
 
         let headingMatch = OrgHeading(line)
         let headingMarkerRange = headingMatch?.markerRange
-        var styles = headingStyles(match: headingMatch, inLine: line, todoKeywords: todoKeywords)
+        var styles = headingStyles(
+            match: headingMatch, inLine: line, todoKeywords: todoKeywords, indented: features.indentMode
+        )
         let marker = headingMatch == nil ? OrgEditing.listMarker(inLine: line) : nil
         if let marker, let box = marker.box {
             var attributes: [NSAttributedString.Key: Any] = [.font: OrgTheme.monospacedBodyFont]
@@ -482,7 +516,8 @@ enum OrgHighlighter {
     private static func headingStyles(
         match: OrgHeading?,
         inLine line: String,
-        todoKeywords: OrgTodoKeywords
+        todoKeywords: OrgTodoKeywords,
+        indented: Bool
     ) -> [Style] {
         let nsLine = line as NSString
         guard let match else { return [] }
@@ -497,14 +532,23 @@ enum OrgHighlighter {
 
         // Org colours the whole headline, stars included, by depth.
         let color = isDone ? OrgTheme.doneHeadingColor : OrgTheme.headingColor(for: level)
-        let heading = Style(
+        var styles = [Style(
             range: match.range,
             attributes: [.font: OrgTheme.headingFont(), .foregroundColor: color]
-        )
-        guard keywordRange.location != NSNotFound else { return [heading] }
-        return [heading, Style(range: keywordRange, attributes: [
-            .foregroundColor: isDone ? OrgTheme.doneColor : OrgTheme.todoColor
-        ])]
+        )]
+        if keywordRange.location != NSNotFound {
+            styles.append(Style(range: keywordRange, attributes: [
+                .foregroundColor: isDone ? OrgTheme.doneColor : OrgTheme.todoColor
+            ]))
+        }
+        if indented {
+            // The paragraph's indent stands in for the leading stars, as with
+            // org-hide-leading-stars.
+            styles.append(Style(range: NSRange(location: 0, length: level - 1), attributes: [
+                .font: OrgTheme.hiddenMarkerFont, .foregroundColor: UIColor.clear
+            ]))
+        }
+        return styles
     }
 
     private static func emphasisStyles(

@@ -130,6 +130,27 @@ enum OrgTheme {
     /// marker column, so a nested item's marker starts where its parent's text does.
     static var listIndentKern: CGFloat { markerTextOffset / 2 - width(of: " ", in: monospacedBodyFont) }
 
+    /// One outline level in `indentMode`: a headline's star and the space after it,
+    /// so a section starts under its title.
+    static var outlineIndent: CGFloat { width(of: "* ", in: headingFont()) }
+
+    private struct IndentKey: Hashable {
+        let firstLine: CGFloat
+        let wrapped: CGFloat
+    }
+    private static var indentedParagraphStyles: [IndentKey: NSParagraphStyle] = [:]
+
+    /// `bodyParagraphStyle` with its first and wrapped lines indented.
+    static func indentedParagraphStyle(firstLine: CGFloat, wrapped: CGFloat) -> NSParagraphStyle {
+        let key = IndentKey(firstLine: firstLine, wrapped: wrapped)
+        if let style = indentedParagraphStyles[key] { return style }
+        let style = bodyParagraphStyle.mutableCopy() as! NSMutableParagraphStyle
+        style.firstLineHeadIndent = firstLine
+        style.headIndent = wrapped
+        indentedParagraphStyles[key] = style
+        return style
+    }
+
     private struct TextWidthKey: Hashable {
         let text: String
         let font: UIFont

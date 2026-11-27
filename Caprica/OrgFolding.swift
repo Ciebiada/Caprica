@@ -71,6 +71,21 @@ enum OrgFolding {
             indicesByLocation[location]
         }
 
+        /// How many headings start at or before `location`.
+        func count(atOrBefore location: Int) -> Int {
+            var lower = 0
+            var upper = headings.count
+            while lower < upper {
+                let middle = lower + (upper - lower) / 2
+                if headings[middle].lineRange.location <= location {
+                    lower = middle + 1
+                } else {
+                    upper = middle
+                }
+            }
+            return lower
+        }
+
         func range(at index: Int) -> NSRange {
             let heading = headings[index]
             return NSRange(
@@ -529,6 +544,31 @@ enum OrgFolding {
                 }
             }
             return nil
+        }
+
+        /// The level of the heading whose section holds `location`: a headline's own
+        /// level, and zero before the first heading.
+        func outlineLevel(
+            at location: Int,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) -> Int {
+            let outline = outline(in: string, blockStateCache: blockStateCache)
+            let count = outline.count(atOrBefore: location)
+            return count > 0 ? outline.headings[count - 1].level : 0
+        }
+
+        /// Where the first heading after `location` starts, or the document's end.
+        func nextHeadingLocation(
+            after location: Int,
+            in string: NSString,
+            blockStateCache: OrgBlockParser.Cache
+        ) -> Int {
+            let outline = outline(in: string, blockStateCache: blockStateCache)
+            let count = outline.count(atOrBefore: location)
+            return count < outline.headings.count
+                ? outline.headings[count].lineRange.location
+                : string.length
         }
 
         func visibleCollapsedHeadings(

@@ -73,6 +73,30 @@ enum OrgEditing {
             && prefixEndingAtCaret(in: text, caret: selectedRange.location) != nil
     }
 
+    /// A letter typed where a line's own text begins after a list or heading prefix,
+    /// capitalized the way the keyboard capitalizes the start of a line. The keyboard
+    /// reads a prefix like `* ` or `- [ ] ` as mid-sentence, so it won't.
+    ///
+    /// Switching the keyboard's capitalization trait for that keystroke would light
+    /// the shift key instead, but third-party keyboards don't reliably follow a trait
+    /// that changes around the editor's own edits, and keep capitalizing every word.
+    static func capitalizedReplacement(
+        for text: String,
+        in string: NSString,
+        selectedRange: NSRange,
+        features: OrgFeatures = .default,
+        blockStateCache: OrgBlockParser.Cache = OrgBlockParser.Cache()
+    ) -> String? {
+        guard features.autocapitalization,
+              text.count == 1, text.first?.isLetter == true,
+              case let capitalized = text.uppercased(),
+              capitalized != text, capitalized.count == 1,
+              caretFollowsPrefix(in: string, selectedRange: selectedRange),
+              allowsShortcuts(at: selectedRange.location, in: string, blockStateCache: blockStateCache)
+        else { return nil }
+        return capitalized
+    }
+
     /// A list item's leading marker: a bullet, or a checkbox and its bullet. Once
     /// drawn as a symbol it stands apart from the text: the caret does not enter it,
     /// and a tap on a checkbox toggles it instead of placing the caret.

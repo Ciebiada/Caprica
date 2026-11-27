@@ -45,7 +45,8 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             updateAutocapitalization()
             if features.hideEmphasisMarkers != oldValue.hideEmphasisMarkers
                 || features.nativeCheckboxes != oldValue.nativeCheckboxes
-                || features.checkboxStyle != oldValue.checkboxStyle {
+                || features.checkboxStyle != oldValue.checkboxStyle
+                || features.indentMode != oldValue.indentMode {
                 invalidateHighlighting()
                 textView.setNeedsLayout()
             }
@@ -77,6 +78,9 @@ final class FileViewController: UIViewController, UITextViewDelegate,
 
     private var pendingTextChange: PendingTextChange?
     private var pendingBlockInvalidationStart: Int?
+    /// An edit that changed the outline, in the new text. In `indentMode`, the lines
+    /// after it up to the next heading may now belong to a different level.
+    private var pendingSectionInvalidation: NSRange?
     private let blockStateCache = OrgBlockParser.Cache()
     private let foldState = OrgFolding.State()
     private var reorderInteraction: OrgReorderInteraction?
@@ -403,7 +407,6 @@ final class FileViewController: UIViewController, UITextViewDelegate,
     func textViewDidChange(_ textView: UITextView) {
         refreshFoldingAfterTextChange()
         recordTextChange()
-        scheduleAutocapitalizationUpdate()
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
@@ -418,7 +421,6 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         // space. A separate reveal here races that scroll with the old viewport.
         updateMarkerVisibility()
         updateFoldButtonState()
-        updateAutocapitalization()
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
@@ -808,29 +810,17 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         return textView.textRange(from: start, to: end)
     }
 
-    /// The keyboard reads the characters before the caret to decide whether to shift,
-    /// and an Org prefix like `* ` or `- [ ] ` looks mid-sentence to it. Borrow
-    /// `.words` for the keystroke that starts such a line, so it capitalizes the way
-    /// the start of a line does. Each crossing costs an input view reload, so only
-    /// change the trait when it actually differs.
-    private var isAutocapitalizationUpdatePending = false
-
+    /// The trait stays fixed while typing. The first letter after a list or heading
+    /// prefix is capitalized by the editor instead; see
+    /// `OrgEditing.capitalizedReplacement`.
     private func updateAutocapitalization() {
-        guard textView.isFirstResponder else { return }
-
-        let capitalization: UITextAutocapitalizationType
-        if features.autocapitalization {
-            let followsPrefix = OrgEditing.caretFollowsPrefix(
-                in: textView.textStorage.mutableString,
-                selectedRange: textView.selectedRange
-            )
-            capitalization = followsPrefix ? .words : .sentences
-        } else {
-            capitalization = .none
-        }
+        let capitalization: UITextAutocapitalizationType =
+            features.autocapitalization ? .sentences : .none
         guard textView.autocapitalizationType != capitalization else { return }
         textView.autocapitalizationType = capitalization
-        textView.reloadInputViews()
+        if textView.isFirstResponder {
+            textView.reloadInputViews()
+        }
     }
 
     private func replaceSelection(_ range: NSRange, with text: String) {
@@ -859,23 +849,10 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         return range
     }
 
-    /// Typing doesn't wait for the caret to settle: `.words` must end with the first
-    /// character after a prefix, or every word typed in one burst is capitalized, and
-    /// it must start as soon as a shortcut like `- ` creates one. Defer past the
-    /// keyboard's current insertion so the reload doesn't interrupt it.
-    private func scheduleAutocapitalizationUpdate() {
-        guard !isAutocapitalizationUpdatePending else { return }
-        isAutocapitalizationUpdatePending = true
-        DispatchQueue.main.async { [weak self] in
-            self?.isAutocapitalizationUpdatePending = false
-            self?.updateAutocapitalization()
-        }
-    }
-
     private func updateMarkerVisibility() {
         // Caret scrubbing generates a stream of selection callbacks. Rebuilding
-        // paragraphs (or reloading the keyboard) during that stream changes the
-        // geometry UIKit is using to position the caret. Wait until it settles.
+        // paragraphs during that stream changes the geometry UIKit is using to
+        // position the caret. Wait until it settles.
         markerVisibilityUpdate?.cancel()
         let update = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -883,7 +860,6 @@ final class FileViewController: UIViewController, UITextViewDelegate,
                 updateMarkerVisibility()
                 return
             }
-            updateAutocapitalization()
             let selection = textView.isFirstResponder ? textView.selectedRange : nil
             let previousSelection = highlightingSelection
             highlightingSelection = selection
@@ -936,19 +912,27 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         let pendingShortcut = self.pendingShortcut
         self.pendingShortcut = nil
 
+        // The storage's own string, so looking for an edit costs no copy of the
+        // document.
+        let string = textView.textStorage.mutableString
+        let capitalized = OrgEditing.capitalizedReplacement(
+            for: text,
+            in: string,
+            selectedRange: range,
+            features: features,
+            blockStateCache: blockStateCache
+        )
+        let text = capitalized ?? text
+
         guard OrgEditing.handlesReplacement(
             text,
             replacementRange: range,
             selectedRange: textView.selectedRange,
             features: features
         ) else {
-            prepareTextChange(replacing: range, with: text)
-            return true
+            return insertTypedText(text, replacing: range, changed: capitalized != nil)
         }
 
-        // The storage's own string, so looking for an edit costs no copy of the
-        // document.
-        let string = textView.textStorage.mutableString
         if var edit = OrgEditing.edit(
             in: string,
             selectedRange: range,
@@ -1004,8 +988,18 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             return false
         }
 
-        prepareTextChange(replacing: range, with: text)
-        return true
+        return insertTypedText(text, replacing: range, changed: capitalized != nil)
+    }
+
+    /// Lets UIKit insert what the keyboard typed, or inserts it here when the editor
+    /// changed it. Returns whether UIKit should make the change itself.
+    private func insertTypedText(_ text: String, replacing range: NSRange, changed: Bool) -> Bool {
+        guard changed else {
+            prepareTextChange(replacing: range, with: text)
+            return true
+        }
+        replaceSelection(range, with: text)
+        return false
     }
 
     /// Backspace on the empty sibling made after a folded heading physically joins
@@ -1089,6 +1083,7 @@ final class FileViewController: UIViewController, UITextViewDelegate,
     private func discardEditHistory() {
         pendingShortcut = nil
         pendingBlockInvalidationStart = nil
+        pendingSectionInvalidation = nil
         textView.undoManager?.removeAllActions()
         textView.setNeedsLayout()
     }
@@ -1151,6 +1146,9 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             blockStateCache: blockStateCache,
             isFoldedContent: foldState.isHidden(range.location),
             features: features,
+            outlineLevel: features.indentMode ? foldState.outlineLevel(
+                at: range.location, in: textStorage.mutableString, blockStateCache: blockStateCache
+            ) : 0,
             selectedRange: highlightingSelection,
             searchHighlight: searchHighlightRange
         )
@@ -1181,6 +1179,9 @@ final class FileViewController: UIViewController, UITextViewDelegate,
            ) as? UIColor {
             fragment.sourceBlockBackground = color
             fragment.sourceBlockWidth = textViewportWidth
+            fragment.sourceBlockIndent = (paragraph.attributedString.attribute(
+                .paragraphStyle, at: 0, effectiveRange: nil
+            ) as? NSParagraphStyle)?.headIndent ?? 0
         }
         if foldState.hasFoldMarkers, let heading = foldState.heading(
             at: offset,
@@ -1261,6 +1262,18 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             self.pendingBlockInvalidationStart = nil
             invalidateHighlighting(from: pendingBlockInvalidationStart)
         }
+        if let pendingSectionInvalidation {
+            self.pendingSectionInvalidation = nil
+            let end = foldState.nextHeadingLocation(
+                after: NSMaxRange(pendingSectionInvalidation),
+                in: textView.textStorage.mutableString,
+                blockStateCache: blockStateCache
+            )
+            invalidateHighlighting(in: NSRange(
+                location: pendingSectionInvalidation.location,
+                length: max(0, end - pendingSectionInvalidation.location)
+            ))
+        }
         // The document's undo manager normally marks it dirty, and keeps it honest
         // through undo and redo. Without one, nothing would, and the edit would
         // never be saved.
@@ -1326,7 +1339,6 @@ final class FileViewController: UIViewController, UITextViewDelegate,
         textView.selectedRange = edit.selectedRange
         refreshFoldingAfterTextChange()
         recordTextChange()
-        scheduleAutocapitalizationUpdate()
         return transaction
     }
 
@@ -1415,6 +1427,14 @@ final class FileViewController: UIViewController, UITextViewDelegate,
             with: pending.replacement,
             structureChanged: pending.impact.structureChanged
         )
+        if features.indentMode, pending.impact.structureChanged {
+            let start = min(pending.impact.paragraphStart, pending.range.location)
+            let edited = NSRange(
+                location: start,
+                length: pending.range.location + pending.replacement.utf16.count - start
+            )
+            pendingSectionInvalidation = pendingSectionInvalidation.map { NSUnionRange($0, edited) } ?? edited
+        }
         if pending.impact.todoKeywordsChanged || pending.impact.delimitersChanged {
             // A directive anywhere in the file can change earlier headlines too.
             pendingBlockInvalidationStart = 0

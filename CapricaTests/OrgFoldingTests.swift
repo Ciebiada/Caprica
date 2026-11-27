@@ -20,6 +20,25 @@ final class OrgFoldingTests: XCTestCase {
         )
     }
 
+    func testOutlineLevelIsTheEnclosingHeadingsDepth() {
+        let text = "Preamble\n* One\nBody\n*** Three\n#+begin_src\n** code\n#+end_src\n** Two\n" as NSString
+        let state = OrgFolding.State()
+        let cache = OrgBlockParser.Cache()
+        for (line, level) in [("Preamble", 0), ("* One", 1), ("Body", 1), ("*** Three", 3),
+                              ("** code", 3), ("** Two", 2)] {
+            let location = text.range(of: line).location
+            XCTAssertEqual(state.outlineLevel(at: location, in: text, blockStateCache: cache), level, line)
+        }
+        XCTAssertEqual(
+            state.nextHeadingLocation(after: text.range(of: "Body").location, in: text, blockStateCache: cache),
+            text.range(of: "*** Three").location
+        )
+        XCTAssertEqual(
+            state.nextHeadingLocation(after: text.range(of: "** Two").location, in: text, blockStateCache: cache),
+            text.length
+        )
+    }
+
     func testLeafHeadingsAreNotFoldable() {
         for text in ["* Leaf", "* Empty\n"] {
             XCTAssertNil(OrgFolding.State().heading(

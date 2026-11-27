@@ -7,7 +7,7 @@ import Foundation
 
 /// Editing and presentation settings configurable through `init.org`.
 ///
-/// Every feature is enabled by default and can be changed by init.org.
+/// Features are enabled by default, except `indentMode`, and can be changed by init.org.
 nonisolated struct OrgFeatures: Equatable, Sendable, Codable {
     /// Return continuing or outdenting a prefix, Backspace taking a whole one, and a
     /// typed marker nesting or replacing the one already there.
@@ -17,8 +17,8 @@ nonisolated struct OrgFeatures: Equatable, Sendable, Codable {
     /// bullet already standing there.
     var checkboxShortcut = true
 
-    /// The keyboard's automatic capitalization, including the adjustment that makes
-    /// the text after a list or heading prefix behave like the start of a sentence.
+    /// The keyboard's automatic capitalization, plus capitalizing the first letter
+    /// typed after a list or heading prefix, as at the start of a sentence.
     var autocapitalization = true
 
     /// Remove emphasis delimiters and Org keyword sigils from presentation until the
@@ -34,6 +34,10 @@ nonisolated struct OrgFeatures: Equatable, Sendable, Codable {
     /// Play folding, task states and checkboxes as short transitions rather than
     /// switching at once. Reduce Motion replaces their movement with a cross-fade.
     var animations = true
+
+    /// Indent each section to its heading's depth and hide all but a headline's last
+    /// star, as `org-startup-indented` does. Presentation only; the file is unchanged.
+    var indentMode = false
 
     /// Render Org checkbox markers with native SF Symbols, preserving the source text.
     var nativeCheckboxes = true
@@ -55,6 +59,6 @@ nonisolated struct OrgFeatures: Equatable, Sendable, Codable {
 
     var checkboxStyle: CheckboxStyle = .squareFilled
 
-    /// Everything on, as it is until a config says otherwise.
+    /// As it is until a config says otherwise.
     static let `default` = OrgFeatures()
 }
